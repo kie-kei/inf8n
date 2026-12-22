@@ -1,0 +1,57 @@
+import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import { createInterface } from "node:readline";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { type TestContext } from "node:test";
+import { fileURLToPath } from "node:url";
+
+const cli = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
+
+function tempDir(t: TestContext) {
+  const dir = mkdtempSync(join(tmpdir(), "inf8n-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+function run(command: string, dir: string) {
+  return spawnSync(process.execPath, [cli, command, "--data-dir", dir], {
+    encoding: "utf8", timeout: 5000,
+  });
+}
+
+function init(dir: string) {
+  const result = run("init", dir);
+  assert.equal(result.status, 0, result.stderr);
+  const credentials = JSON.parse(result.stdout);
+  assert.equal(credentials.workspace, "default");
+  assert.match(credentials.adminToken, /^inf8n_[\w-]{43}$/);
+  assert.match(credentials.agentToken, /^inf8n_[\w-]{43}$/);
+  assert.notEqual(credentials.adminToken, credentials.agentToken);
+  assert.doesNotMatch(result.stderr, /inf8n_[\w-]{43}/);
+  return credentials as { adminToken: string; agentToken: string };
+}
+
+async function serve(t: TestContext, dir: string) {
+  const child = spawn(process.execPath, [cli, "serve", "--data-dir", dir, "--port", "0"]);
+  let errors = "";
+  child.stderr.setEncoding("utf8").on("data", (text) => { errors += text; });
+  const closed = once(child, "close");
+  const stop = async () => {
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+    await closed;
+  };
+  t.after(stop);
+  const lines = createInterface({ input: child.stdout });
+  const [line] = await Promise.race([
+    once(lines, "line", { signal: AbortSignal.timeout(5000) }),
+    closed.then(() => { throw new Error(`Server exited before listening: ${errors}`); }),
+  ]);
+  const { url } = JSON.parse(line);
+  assert.match(url, /^http:\/\/127\.0\.0\.1:\d+$/);
+  return { url, stop };
+}
+
+export { cli, tempDir, run, init, serve };

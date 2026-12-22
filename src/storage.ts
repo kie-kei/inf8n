@@ -10,9 +10,38 @@ export function openStorage(dataDir: string) {
   if (!existsSync(path)) throw new Error("Data directory not initialized; run init first");
   const db = new DatabaseSync(path, { timeout: 5000 });
   try {
-    if (db.prepare("PRAGMA user_version").get()?.user_version !== 1) {
+    db.exec("PRAGMA synchronous = FULL; BEGIN IMMEDIATE");
+    const version = db.prepare("PRAGMA user_version").get()?.user_version;
+    if (version === 1) {
+      db.exec(`
+        CREATE TABLE revisions (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          parent INTEGER NOT NULL,
+          token_id INTEGER NOT NULL,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          message TEXT NOT NULL
+        ) STRICT;
+        CREATE TABLE file_revisions (
+          workspace_id INTEGER NOT NULL REFERENCES workspaces(id),
+          path TEXT NOT NULL,
+          version INTEGER NOT NULL REFERENCES revisions(id),
+          hash TEXT, type TEXT, size INTEGER,
+          PRIMARY KEY (workspace_id, path, version)
+        ) STRICT;
+        CREATE TABLE current_files (
+          workspace_id INTEGER NOT NULL,
+          path TEXT NOT NULL,
+          version INTEGER NOT NULL,
+          PRIMARY KEY (workspace_id, path),
+          FOREIGN KEY (workspace_id, path, version)
+            REFERENCES file_revisions(workspace_id, path, version)
+        ) STRICT;
+        PRAGMA user_version = 2;
+      `);
+    } else if (version !== 2) {
       throw new Error("Data directory not initialized or schema unsupported");
     }
+    db.exec("COMMIT");
     return db;
   } catch (error) {
     db.close();
@@ -22,6 +51,23 @@ export function openStorage(dataDir: string) {
 
 function digest(token: string) {
   return createHash("sha256").update(token).digest("hex");
+}
+
+export function workspaceAccess(db: DatabaseSync, token: string, workspace: string) {
+  const grant = db.prepare(`
+    SELECT t.id AS tokenId, w.id AS workspaceId, t.role, g.access
+    FROM tokens t
+    LEFT JOIN workspaces w ON w.name = ?
+    LEFT JOIN workspace_grants g ON g.workspace_id = w.id AND g.token_id = t.id
+    WHERE t.token_hash = ?
+  `).get(workspace, digest(token));
+  if (!grant) return null;
+  const admin = grant.role === "admin";
+  return {
+    tokenId: Number(grant.tokenId),
+    workspaceId: grant.workspaceId && (admin || grant.access) ? Number(grant.workspaceId) : null,
+    writable: admin || (grant.role === "agent" && grant.access === "rw"),
+  };
 }
 
 export function listWorkspaces(db: DatabaseSync, token: string) {

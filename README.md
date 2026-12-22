@@ -1,6 +1,6 @@
 # inf8n
 
-Личный сервер знаний для нескольких агентов. Реализован начальный срез: локальный CLI, SQLite и HTTP API списка workspaces. Файловое хранилище, Code Mode, MCP и удалённый деплой ещё не реализованы.
+Личный сервер знаний для нескольких агентов. Доступны CLI и HTTP API: авторизация, список workspaces, версионируемые текстовые файлы и вложения. Просмотр истории, откат, Code Mode, MCP и удалённый деплой ещё не реализованы.
 
 ## Локальный запуск
 
@@ -28,6 +28,40 @@ unset INF8N_TOKEN
 ```
 
 Без действительного Bearer список возвращает 401. Начальный агент имеет `rw` в `default`, без права публикации. Администратор имеет глобальный доступ.
+
+## Файлы
+
+CLI использует `INF8N_URL` и `INF8N_TOKEN` (или `--url` и `--token`). Пример для Bash, сервер уже запущен:
+
+```bash
+export INF8N_URL=http://127.0.0.1:8787
+read -rsp 'Agent token: ' INF8N_TOKEN; echo
+export INF8N_TOKEN
+node src/cli.ts push default README.md docs/start.md
+node src/cli.ts tree default --prefix docs --depth 1 --limit 100 --offset 0
+node src/cli.ts pull default docs/start.md ./download.md
+# Если текущая версия пути 1:
+node src/cli.ts push default download.md docs/start.md --if-version 1 --mime text/markdown
+unset INF8N_TOKEN
+```
+
+- `push WS LOCAL PATH` без версии создаёт только новый путь. Для замены используйте версию из pull или tree. Если она устарела, сервер вернёт 409 без изменений. `pull WS PATH LOCAL` не перезаписывает существующий локальный файл.
+- Пути в workspace относительные, с разделителем `/`, в Unicode NFC. Регистр значим. Пустые сегменты, `.`, `..`, управляющие символы, обратный слеш и пересечение файла с каталогом запрещены.
+- Без явного MIME корректный UTF-8 без NUL — текст, расширения .md/.markdown означают Markdown. Остальное — бинарные данные. Явный `text/markdown`, другой `text/*` или `application/json` требуют текста; прочие типы сохраняются как бинарные.
+- Сервер хранит SQLite и содержимое по SHA-256 в одном каталоге данных. При первом запуске serve обновляет схему существующей базы. Для резервной копии остановите сервер и скопируйте весь каталог, не только SQLite.
+
+### HTTP API
+
+Передавайте `Authorization: Bearer …`, кодируйте параметры запроса как UTF-8. Для файлов тело запроса и ответа GET — исходные байты, не Base64.
+
+| Метод | URL | Результат |
+|---|---|---|
+| PUT | `/api/files?workspace=WS&path=PATH[&ifVersion=N]` | 201 создание или 200 замена; JSON с path, version, type, size. Опциональный Content-Type задаёт MIME |
+| GET | `/api/files?workspace=WS&path=PATH` | Байты, Content-Length, X-File-Version, X-File-Type |
+| DELETE | `/api/files?workspace=WS&path=PATH&ifVersion=N` | JSON с path, version и deleted: true |
+| GET | `/api/tree?workspace=WS` | files, truncated, nextOffset; параметры prefix, depth, limit (1–500, по умолчанию 100), offset (с 0) |
+
+Дерево возвращает файлы по пути. Для продолжения подставьте nextOffset в offset до null; при изменении дерева начните обход заново. Глубина считается от каталога prefix (без завершающего слеша). Каждая успешная запись или удаление получает одну глобальную ревизию. Версия пути — номер последней изменившей его ревизии.
 
 ## Проверки
 
