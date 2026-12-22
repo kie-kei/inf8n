@@ -128,8 +128,18 @@ test("tree pages are ordered and filtered by directory before pagination", async
   }
 });
 
-test("CLI push, pull and tree preserve binary data and reject stale edits", async (t) => {
+test("CLI does not expose SDK operations as standalone commands", async (t) => {
   const { agentToken, server } = await setup(t);
+  for (const command of ["tree", "search", "history", "rollback", "publish"]) {
+    const result = invokeCli([command, "default"], { INF8N_URL: server.url, INF8N_TOKEN: agentToken });
+    assert.equal(result.status, 1, command);
+    assert.match(result.stderr, /Usage: inf8n/);
+    assert.equal(result.stdout, "");
+  }
+});
+
+test("CLI push and pull preserve binary data and reject stale edits", async (t) => {
+  const { agentToken, server, request } = await setup(t);
   const local = tempDir(t);
   const source = join(local, "input");
   const dest = join(local, "output");
@@ -157,7 +167,8 @@ test("CLI push, pull and tree preserve binary data and reject stale edits", asyn
   assert.match(stale.stderr, /409.*OCC_CONFLICT/);
   assert.ok(!stale.stderr.includes(agentToken));
   remote("push", "default", source, "a.txt");
-  assert.deepEqual(remote("tree", "default", "--limit", "1", "--offset", "1").files, [next]);
+  const page = await request("/api/tree?workspace=default&limit=1&offset=1");
+  assert.deepEqual((await page.json()).files, [next]);
   const retyped = remote("push", "default", source, path, "--if-version", "2", "--mime", "application/octet-stream");
   assert.deepEqual(retyped, { path, size: 7, type: "binary", version: 4 });
   const downloaded = join(local, "retyped");

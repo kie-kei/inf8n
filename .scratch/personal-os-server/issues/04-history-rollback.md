@@ -1,6 +1,6 @@
 # 04: History & rollback
 
-**What to build:** Владелец читает историю и восстанавливает состояние одного или всех workspaces через CLI и API.
+**What to build:** Владелец читает историю и восстанавливает состояние одного или всех workspaces через REST API. Доступ из CLI — через SDK внутри run в тикете 09.
 
 **Blocked by:** 03
 

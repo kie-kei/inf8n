@@ -43,18 +43,7 @@ async function request(
   return response;
 }
 
-export async function remote(command: "push" | "pull" | "tree", args: string[]) {
-  if (command === "tree") {
-    const { positionals, values } = parseArgs({
-      args, allowPositionals: true,
-      options: { ...auth, prefix: str, depth: str, limit: str, offset: str },
-    });
-    const [workspace] = positionals;
-    if (!workspace || positionals.length !== 1) throw new Error("Usage: inf8n tree WS");
-    const { prefix, depth, limit, offset } = values;
-    return (await request(values, "/api/tree", { workspace, prefix, depth, limit, offset })).json();
-  }
-
+export async function remote(command: "push" | "pull", args: string[]) {
   if (command === "push") {
     const { positionals, values } = parseArgs({
       args, allowPositionals: true, options: { ...auth, "if-version": str, mime: str },

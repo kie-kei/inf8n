@@ -9,7 +9,7 @@ process.umask(0o077);
 
 async function main() {
   const action = process.argv[2];
-  if (action === "push" || action === "pull" || action === "tree") {
+  if (action === "push" || action === "pull") {
     console.log(JSON.stringify(await remote(action, process.argv.slice(3))));
     return;
   }
@@ -20,7 +20,7 @@ async function main() {
   const dir = values["data-dir"];
   const [command] = positionals;
   if (!dir || positionals.length !== 1 || (command !== "init" && command !== "serve")) {
-    throw new Error("Usage: inf8n init|serve --data-dir DIR [--port PORT]");
+    throw new Error("Usage: inf8n push WS LOCAL PATH | pull WS PATH LOCAL | init|serve --data-dir DIR [--port PORT]");
   }
   if (command === "init") {
     if (values.port !== undefined) throw new Error("--port is only valid for serve");
