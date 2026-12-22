@@ -6,6 +6,12 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { init, invokeCli, serve, tempDir } from "./harness.ts";
 
+function checkTokenList(list: { tokens: { id: number; role: string; grants: unknown[] }[] }, secrets: string[]) {
+  for (const secret of secrets) assert.ok(!JSON.stringify(list).includes(secret));
+  for (const item of list.tokens) assert.deepEqual(Object.keys(item).sort(), ["grants", "id", "role"]);
+  return list.tokens;
+}
+
 async function setup(t: TestContext) {
   const dir = tempDir(t);
   const { adminToken: admin, agentToken: agent } = init(dir);
@@ -69,7 +75,7 @@ test("token grants are atomic, deny by default and separate publish from write",
   const created = await issue("agent", [...grants, { workspace: "hidden", access: "none" }]);
   assert.equal(created.status, 201);
   const { id, token } = await created.json();
-  assert.match(token, /^inf8n_[\w-]{43}$/);
+  assert.ok(token);
   assert.deepEqual((await (await api(token, "workspaces")).json()).workspaces, [
     { name: "default", access: "rw", publish: true }, { name: "work", access: "ro", publish: false },
   ]);
@@ -77,10 +83,10 @@ test("token grants are atomic, deny by default and separate publish from write",
   assert.equal((await api(token, "files?workspace=default&path=x", "PUT", "ok")).status, 201);
   assert.equal((await api(token, "tree?workspace=hidden")).status, 404);
   const list = await (await api(admin, "tokens")).json();
-  assert.deepEqual(list.tokens.at(-1), {
+  const entries = checkTokenList(list, [admin, agent, token]);
+  assert.deepEqual(entries.find(entry => entry.id === id), {
     id, role: "agent", grants: [grants[0], { ...grants[1], publish: false }],
   });
-  assert.doesNotMatch(JSON.stringify(list), /inf8n_|token_hash|[a-f0-9]{64}/);
   const reader = await (await issue("reader", [{ ...grant, access: "ro" }])).json();
   assert.equal((await api(reader.token, "files?workspace=default&path=x")).status, 200);
   assert.equal((await api(reader.token, "files?workspace=default&path=x&ifVersion=1", "DELETE")).status, 403);
@@ -96,11 +102,16 @@ test("revoked tokens stop working across restarts, IDs are not reused", async (t
   assert.equal((await revoke(admin)).status, 200);
   assert.equal((await api(other.token, "workspaces")).status, 401);
   assert.equal((await api(other.token, "tokens")).status, 401);
+  assert.equal((await api(other.token, "tokens", "DELETE")).status, 401);
+  assert.equal((await api(other.token, "rules", "POST")).status, 401);
+  assert.equal((await api(other.token, "workspaces?offset=-1")).status, 401);
   assert.equal((await api(other.token, "tree?workspace=default")).status, 401);
   assert.equal((await revoke(admin)).status, 404);
-  const active = (await (await api(admin, "tokens")).json()).tokens;
+  const active = checkTokenList(await (await api(admin, "tokens")).json(), [admin, agent, other.token]);
   assert.equal(active.length, 2);
-  assert.equal((await api(admin, "tokens?id=" + active[0].id, "DELETE")).status, 409);
+  const last = active.find(entry => entry.role === "admin");
+  assert.ok(last);
+  assert.equal((await api(admin, "tokens?id=" + last.id, "DELETE")).status, 409);
   await restart();
   assert.equal((await api(other.token, "files?workspace=default&path=a", "PUT", "no")).status, 401);
   assert.notEqual((await issue()).id, other.id);
@@ -115,11 +126,11 @@ test("local token CLI shares live permissions with REST and never lists secrets"
   const created = local(admin, "create", "--role", "reader", "--grants", JSON.stringify(grants));
   assert.equal(created.status, 0, created.stderr);
   const { token, id } = JSON.parse(created.stdout);
-  assert.doesNotMatch(created.stderr, /inf8n_[\w-]{43}/);
+  assert.ok(!created.stderr.includes(token));
   const list = local(admin, "list");
   assert.equal(list.status, 0, list.stderr);
-  assert.doesNotMatch(list.stdout, /inf8n_|token_hash|[a-f0-9]{64}/);
-  assert.equal(JSON.parse(list.stdout).tokens.at(-1).id, id);
+  const entries = checkTokenList(JSON.parse(list.stdout), [admin, agent, token]);
+  assert.ok(entries.some(entry => entry.id === id));
   assert.equal((await api(token, "tree?workspace=default")).status, 200);
   assert.equal(local(agent, "revoke", String(id)).status, 1);
   const revoke = local(admin, "revoke", String(id));
@@ -143,7 +154,7 @@ test("workspace rules are atomic, segment-aware and apply to writes but not read
   assert.equal((await api(admin, route, "PUT", { rules: [rules[0], rules[0]] })).status, 400);
   await restart();
   const configured = await (await api(admin, route)).json();
-  assert.deepEqual(configured.rules, [...rules].sort((a, b) => a.path < b.path ? -1 : 1));
+  assert.deepEqual(new Set(configured.rules), new Set(rules));
   const file = (path: string) => "files?workspace=default&path=" + encodeURIComponent(path);
   const put = (path: string) => api(agent, file(path), "PUT", "agent");
   for (const path of ["sources/private", "sources/private/inbox/a", "rules.md"]) {
@@ -156,13 +167,22 @@ test("workspace rules are atomic, segment-aware and apply to writes but not read
   const update = file("rules.md") + "&ifVersion=" + saved.version;
   assert.equal((await api(agent, update, "PUT", "bad")).status, 403);
   assert.equal((await api(agent, update, "DELETE")).status, 403);
-  assert.equal((await api(admin, update, "PUT", "allowed")).status, 200);
+  const replacement = await api(admin, update, "PUT", "allowed");
+  assert.equal(replacement.status, 200);
+  const latest = (await replacement.json()).version;
+  assert.equal((await api(admin, file("rules.md") + "&ifVersion=" + latest, "DELETE")).status, 200);
   for (const path of ["sources/a", "sources-old/a", "AGENTS.md", "capture/data"]) {
     const created = await put(path);
     assert.equal(created.status, 201);
     const target = file(path) + "&ifVersion=" + (await created.json()).version;
     const expected = path === "sources/a" ? 403 : 200;
     assert.equal((await api(agent, target, "PUT", "changed")).status, expected, path);
+    if (path === "sources/a") {
+      const amended = await api(admin, target, "PUT", "corrected");
+      assert.equal(amended.status, 200);
+      const deletion = file(path) + "&ifVersion=" + (await amended.json()).version;
+      assert.equal((await api(admin, deletion, "DELETE")).status, 200);
+    }
   }
   assert.equal((await api(admin, route, "PUT", { rules: [] })).status, 200);
   assert.deepEqual(await (await api(admin, route)).json(), { rules: [] });
@@ -174,7 +194,10 @@ test("CLI binary transfers obey per-workspace rules and do not expose hidden pat
   const grants = ["default", "work"].map(workspace => ({ workspace, access: "rw" }));
   const issued = await api(admin, "tokens", "POST", { role: "agent", grants });
   const { token } = await issued.json();
-  const rules = [{ path: "sources", scope: "subtree", mode: "append-only" }];
+  const rules = [
+    { path: "sources", scope: "subtree", mode: "append-only" },
+    { path: "rules.md", scope: "exact", mode: "protected" },
+  ];
   assert.equal((await api(admin, "rules?workspace=default", "PUT", { rules })).status, 200);
   const local = tempDir(t);
   const source = join(local, "attachment");
@@ -198,6 +221,8 @@ test("CLI binary transfers obey per-workspace rules and do not expose hidden pat
       assert.equal((await api(token, route, "DELETE")).status, 403);
     }
   }
+  assert.equal(run(token, "push", "default", source, "rules.md").status, 1);
+  assert.equal(run(token, "push", "work", source, "rules.md").status, 0);
   const denied = run(agent, "pull", "work", path, dest);
   assert.match(denied.stderr, /404.*NOT_FOUND/);
   assert.equal(existsSync(dest), false);

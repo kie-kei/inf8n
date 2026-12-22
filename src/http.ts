@@ -5,7 +5,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { pipeline } from "node:stream/promises";
 import { blobDirectory, stageBlob } from "./cas.ts";
 import { changeFile, readFile, tree } from "./files.ts";
-import { authorize, createWorkspace, listWorkspaces, requireAdmin } from "./access.ts";
+import { authenticate, authorize, createWorkspace, listWorkspaces } from "./access.ts";
 import { listRules, replaceRules } from "./rules.ts";
 import { createToken, listTokens, revokeToken } from "./tokens.ts";
 import { ApiError, filePath } from "./validation.ts";
@@ -65,9 +65,14 @@ export function createApi(db: DatabaseSync, dataDir: string) {
     if (req.method === "GET" && route === "/health") return json(res, 200, { status: "ok" });
     const token = /^Bearer +(\S+)$/i.exec(req.headers.authorization ?? "")?.[1];
     if (!token) throw new ApiError(401, "UNAUTHORIZED");
+    const user = authenticate(db, token);
     const params = parseQuery(query.join("?"));
+    if ((route === "/api/tokens" || route === "/api/rules" ||
+        (route === "/api/workspaces" && req.method === "POST")) && user.role !== "admin") {
+      throw new ApiError(403, "FORBIDDEN");
+    }
     if (req.method === "GET" && route === "/api/workspaces") {
-      const page = listWorkspaces(db, token, integer(params, "limit", 1, 500), integer(params, "offset", 0));
+      const page = listWorkspaces(db, user, integer(params, "limit", 1, 500), integer(params, "offset", 0));
       // Preserve the original single-page response for clients without pagination.
       return json(res, 200, params.size || page.truncated ? page : { workspaces: page.workspaces });
     }
@@ -80,25 +85,22 @@ export function createApi(db: DatabaseSync, dataDir: string) {
       return json(res, 200, listTokens(db, token));
     }
     if (req.method === "POST" && route === "/api/tokens") {
-      requireAdmin(db, token);
       return json(res, 201, createToken(db, token, await readJson(req)));
     }
     if (req.method === "POST" && route === "/api/workspaces") {
-      requireAdmin(db, token);
       return json(res, 201, createWorkspace(db, token, await readJson(req)));
     }
     const workspace = params.get("workspace") ?? "";
     if (route === "/api/rules") {
       if (req.method === "GET") return json(res, 200, listRules(db, token, workspace));
       if (req.method === "PUT") {
-        requireAdmin(db, token);
         return json(res, 200, replaceRules(db, token, workspace, await readJson(req)));
       }
       throw new ApiError(405, "METHOD_NOT_ALLOWED");
     }
     if (route !== "/api/files" && route !== "/api/tree") throw new ApiError(404, "NOT_FOUND");
 
-    const { workspaceId } = authorize(db, token, workspace, req.method !== "GET");
+    const { workspaceId } = authorize(db, token, workspace, req.method === "GET" ? "read" : "write");
     if (route === "/api/tree") {
       if (req.method !== "GET") throw new ApiError(405, "METHOD_NOT_ALLOWED");
       const prefix = params.get("prefix");

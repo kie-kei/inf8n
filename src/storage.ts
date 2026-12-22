@@ -5,67 +5,58 @@ import { DatabaseSync } from "node:sqlite";
 
 const databaseName = "inf8n.sqlite";
 
-export function openStorage(dataDir: string) {
+// init creates schema 1. Each entry upgrades one version, in order.
+const migrations = [
+  `CREATE TABLE revisions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      parent INTEGER NOT NULL,
+      token_id INTEGER NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      message TEXT NOT NULL
+    ) STRICT;
+    CREATE TABLE file_revisions (
+      workspace_id INTEGER NOT NULL REFERENCES workspaces(id),
+      path TEXT NOT NULL,
+      version INTEGER NOT NULL REFERENCES revisions(id),
+      hash TEXT, type TEXT, size INTEGER,
+      PRIMARY KEY (workspace_id, path, version)
+    ) STRICT;
+    CREATE TABLE current_files (
+      workspace_id INTEGER NOT NULL,
+      path TEXT NOT NULL,
+      version INTEGER NOT NULL,
+      PRIMARY KEY (workspace_id, path),
+      FOREIGN KEY (workspace_id, path, version)
+        REFERENCES file_revisions(workspace_id, path, version)
+    ) STRICT;`,
+  `ALTER TABLE tokens ADD COLUMN revoked_at TEXT;
+    CREATE VIEW active_tokens AS
+      SELECT id, role, token_hash FROM tokens WHERE revoked_at IS NULL;`,
+  `CREATE TABLE path_rules (
+      workspace_id INTEGER NOT NULL REFERENCES workspaces(id),
+      path TEXT NOT NULL,
+      scope TEXT NOT NULL CHECK (scope IN ('exact', 'subtree')),
+      mode TEXT NOT NULL CHECK (mode IN ('protected', 'append-only')),
+      PRIMARY KEY (workspace_id, path, scope)
+    ) STRICT;`,
+];
+
+export function openStorage(dataDir: string, beforeCommit?: (db: DatabaseSync) => void) {
   const path = join(dataDir, databaseName);
   if (!existsSync(path)) throw new Error("Data directory not initialized; run init first");
   const db = new DatabaseSync(path, { timeout: 5000 });
   try {
-    db.exec("PRAGMA synchronous = FULL; BEGIN IMMEDIATE");
-    let version = db.prepare("PRAGMA user_version").get()?.user_version;
-    if (version === 1) {
-      db.exec(`
-        CREATE TABLE revisions (
-          id INTEGER PRIMARY KEY AUTOINCREMENT,
-          parent INTEGER NOT NULL,
-          token_id INTEGER NOT NULL,
-          created_at TEXT NOT NULL DEFAULT (datetime('now')),
-          message TEXT NOT NULL
-        ) STRICT;
-        CREATE TABLE file_revisions (
-          workspace_id INTEGER NOT NULL REFERENCES workspaces(id),
-          path TEXT NOT NULL,
-          version INTEGER NOT NULL REFERENCES revisions(id),
-          hash TEXT, type TEXT, size INTEGER,
-          PRIMARY KEY (workspace_id, path, version)
-        ) STRICT;
-        CREATE TABLE current_files (
-          workspace_id INTEGER NOT NULL,
-          path TEXT NOT NULL,
-          version INTEGER NOT NULL,
-          PRIMARY KEY (workspace_id, path),
-          FOREIGN KEY (workspace_id, path, version)
-            REFERENCES file_revisions(workspace_id, path, version)
-        ) STRICT;
-        PRAGMA user_version = 2;
-      `);
-      version = 2;
-    }
-    if (version === 2) {
-      db.exec(`
-        ALTER TABLE tokens ADD COLUMN revoked_at TEXT;
-        CREATE VIEW active_tokens AS
-          SELECT id, role, token_hash FROM tokens WHERE revoked_at IS NULL;
-        PRAGMA user_version = 3;
-      `);
-      version = 3;
-    }
-    if (version === 3) {
-      db.exec(`
-        CREATE TABLE path_rules (
-          workspace_id INTEGER NOT NULL REFERENCES workspaces(id),
-          path TEXT NOT NULL,
-          scope TEXT NOT NULL CHECK (scope IN ('exact', 'subtree')),
-          mode TEXT NOT NULL CHECK (mode IN ('protected', 'append-only')),
-          PRIMARY KEY (workspace_id, path, scope)
-        ) STRICT;
-        PRAGMA user_version = 4;
-      `);
-      version = 4;
-    }
-    if (version !== 4) {
-      throw new Error("Data directory not initialized or schema unsupported");
-    }
-    db.exec("COMMIT");
+    db.exec("PRAGMA synchronous = FULL");
+    transaction(db, () => {
+      const version = Number(db.prepare("PRAGMA user_version").get()?.user_version);
+      if (version < 1 || version > migrations.length + 1) {
+        throw new Error("Data directory not initialized or schema unsupported");
+      }
+      for (const sql of migrations.slice(version - 1)) db.exec(sql);
+      // A rejected local admin command must also roll back pending migrations.
+      beforeCommit?.(db);
+      if (version <= migrations.length) db.exec(`PRAGMA user_version = ${migrations.length + 1}`);
+    });
     return db;
   } catch (error) {
     db.close();

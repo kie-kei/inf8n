@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { once } from "node:events";
 import { parseArgs } from "node:util";
+import { requireAdmin } from "./access.ts";
 import { remote } from "./client.ts";
 import { createApi } from "./http.ts";
 import { initialize, openStorage } from "./storage.ts";
@@ -17,7 +18,7 @@ function tokenCommand(args: string[]) {
   const admin = process.env.INF8N_TOKEN;
   if (!dir || !admin) throw new Error("Specify --data-dir and set INF8N_TOKEN to an admin token");
   const [action, id] = positionals;
-  const db = openStorage(dir);
+  const db = openStorage(dir, connection => requireAdmin(connection, admin));
   try {
     if (action === "create" && positionals.length === 1 && values.role) {
       let grants: unknown;

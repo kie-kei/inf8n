@@ -2,6 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { stageBlob } from "./cas.ts";
 import { authorize } from "./access.ts";
 import { checkPathPolicy } from "./rules.ts";
+import { transaction } from "./storage.ts";
 import { ApiError } from "./validation.ts";
 
 // With BINARY collation, '0' immediately follows '/': only descendants match.
@@ -82,16 +83,15 @@ interface FileChange {
 
 export function changeFile(db: DatabaseSync, change: FileChange) {
   const { token, workspace, path, expected, blob, contentType } = change;
-  db.exec("BEGIN IMMEDIATE");
-  try {
-    const { workspaceId, tokenId, admin } = authorize(db, token, workspace, true);
+  return transaction(db, () => {
+    const { workspaceId, tokenId, admin } = authorize(db, token, workspace, "write");
     // current_files omits deletions; a tombstone still has a path version.
     const latest = db.prepare(`
       SELECT version, hash FROM file_revisions
       WHERE workspace_id = ? AND path = ? ORDER BY version DESC LIMIT 1
     `).get(workspaceId, path);
     const exists = latest?.hash != null;
-    if (!admin) checkPathPolicy(db, workspaceId, path, !exists && blob !== null);
+    if (!admin) checkPathPolicy(db, workspaceId, path, !exists && blob ? "create" : "modify");
     const matches = expected === undefined ? !exists : expected === (latest?.version ?? 0);
     if (!matches || (!blob && !exists)) throw new ApiError(409, "OCC_CONFLICT");
 
@@ -114,11 +114,7 @@ export function changeFile(db: DatabaseSync, change: FileChange) {
     } else {
       db.prepare("DELETE FROM current_files WHERE workspace_id = ? AND path = ?").run(workspaceId, path);
     }
-    db.exec("COMMIT");
     const metadata = blob ? { path, version, type, size: blob.size } : { path, version, deleted: true };
     return { created: !exists, metadata };
-  } catch (error) {
-    if (db.isTransaction) db.exec("ROLLBACK");
-    throw error;
-  }
+  });
 }

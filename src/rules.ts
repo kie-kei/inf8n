@@ -4,7 +4,7 @@ import { ApiError, filePath, input, object } from "./validation.ts";
 
 export function listRules(db: DatabaseSync, token: string, workspace: string) {
   requireAdmin(db, token);
-  const { workspaceId } = authorize(db, token, workspace, false);
+  const { workspaceId } = authorize(db, token, workspace, "read");
   return {
     rules: db.prepare(`
       SELECT path, scope, mode FROM path_rules
@@ -15,7 +15,7 @@ export function listRules(db: DatabaseSync, token: string, workspace: string) {
 
 export function replaceRules(db: DatabaseSync, token: string, workspace: string, data: unknown) {
   return adminWrite(db, token, () => {
-    const { workspaceId } = authorize(db, token, workspace, true);
+    const { workspaceId } = authorize(db, token, workspace, "write");
     object(data, ["rules"]);
     input(Array.isArray(data.rules));
     db.prepare("DELETE FROM path_rules WHERE workspace_id = ?").run(workspaceId);
@@ -36,13 +36,13 @@ export function replaceRules(db: DatabaseSync, token: string, workspace: string,
 }
 
 // A single matching denial wins. Literal segment boundaries, not LIKE patterns.
-export function checkPathPolicy(db: DatabaseSync, workspaceId: number, path: string, creating: boolean) {
+export function checkPathPolicy(db: DatabaseSync, workspaceId: number, path: string, operation: "create" | "modify") {
   const denied = db.prepare(`
     SELECT 1 FROM path_rules
     WHERE workspace_id = ?
       AND (path = ? OR (scope = 'subtree' AND instr(?, path || '/') = 1))
       AND (mode = 'protected' OR ? = 0)
     LIMIT 1
-  `).get(workspaceId, path, path, Number(creating));
+  `).get(workspaceId, path, path, Number(operation === "create"));
   if (denied) throw new ApiError(403, "FORBIDDEN");
 }
