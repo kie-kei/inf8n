@@ -59,9 +59,12 @@ export function createApi(db: DatabaseSync, dataDir: string) {
     if (route === "/api/tree") {
       if (req.method !== "GET") throw new ApiError(405, "METHOD_NOT_ALLOWED");
       const prefix = params.get("prefix");
-      const result = tree(db, workspaceId, prefix ? filePath(prefix) : "",
-        integer(params, "depth", 1), integer(params, "limit", 1, 500) ?? 100,
-        integer(params, "offset", 0) ?? 0);
+      const result = tree(db, workspaceId, {
+        prefix: prefix ? filePath(prefix) : "",
+        depth: integer(params, "depth", 1),
+        limit: integer(params, "limit", 1, 500) ?? 100,
+        offset: integer(params, "offset", 0) ?? 0,
+      });
       return json(res, 200, result);
     }
     const path = filePath(params.get("path"));
@@ -74,11 +77,13 @@ export function createApi(db: DatabaseSync, dataDir: string) {
       return pipeline(createReadStream(join(blobs, file.hash)), res);
     }
     if (req.method === "PUT" || req.method === "DELETE") {
-      const expected = integer(params, "ifVersion", 1);
+      const expected = integer(params, "ifVersion", 0);
       const blob = req.method === "PUT" ? await stageBlob(blobs, req) : null;
       try {
-        const result = changeFile(db, token, workspace, path, expected, blob, req.headers['content-type']);
-        return json(res, expected === undefined ? 201 : 200, result);
+        const result = changeFile(db, {
+          token, workspace, path, expected, blob, contentType: req.headers["content-type"],
+        });
+        return json(res, result.created ? 201 : 200, result.metadata);
       } finally {
         await blob?.discard();
       }

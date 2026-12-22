@@ -17,57 +17,70 @@ async function download(response: Response, destination: string) {
   }
 }
 
-export async function remote(command: "push" | "pull" | "tree", args: string[]) {
-  const str = { type: "string" } as const;
-  const { positionals, values } = parseArgs({
-    args, allowPositionals: true,
-    options: {
-      url: str, token: str,
-      ...(command === "push" ? {
-        "if-version": str, mime: str,
-      } : {}),
-      ...(command === "tree" ? {
-        prefix: str, depth: str,
-        limit: str, offset: str,
-      } : {}),
-    },
-  });
-  const [workspace, first, second] = positionals;
-  if (!workspace || positionals.length !== (command === "tree" ? 1 : 3)) {
-    throw new Error("Usage: inf8n push WS LOCAL PATH | pull WS PATH LOCAL | tree WS");
-  }
-  const base = values.url ?? process.env.INF8N_URL;
-  const token = values.token ?? process.env.INF8N_TOKEN;
-  if (!base || !token) throw new Error("Set INF8N_URL and INF8N_TOKEN or pass --url and --token");
-  const url = new URL(command === "tree" ? "/api/tree" : "/api/files", base);
-  url.searchParams.set("workspace", workspace);
-  const headers = new Headers({ Authorization: "Bearer " + token });
-  const options: RequestInit = { headers, redirect: "error" };
-  if (command === "tree") {
-    for (const key of ["prefix", "depth", "limit", "offset"] as const) {
-      const value = values[key];
-      if (typeof value === "string") url.searchParams.set(key, value);
-    }
-  } else {
-    url.searchParams.set("path", command === "push" ? second! : first!);
-    if (command === "push") {
-      const expected = values["if-version"];
-      if (typeof expected === "string") url.searchParams.set("ifVersion", expected);
-      if (typeof values.mime === "string") headers.set("Content-Type", values.mime);
-      options.method = "PUT";
-      options.body = await openAsBlob(first!);
-    }
-  }
+const str = { type: "string" } as const;
+const auth = { url: str, token: str };
 
-  const response = await fetch(url, options);
+async function request(
+  connection: { url?: string; token?: string },
+  route: string,
+  params: Record<string, string | undefined>,
+  options: RequestInit = {},
+) {
+  const base = connection.url ?? process.env.INF8N_URL;
+  const token = connection.token ?? process.env.INF8N_TOKEN;
+  if (!base || !token) throw new Error("Set INF8N_URL and INF8N_TOKEN or pass --url and --token");
+  const url = new URL(route, base);
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined) url.searchParams.set(key, value);
+  }
+  const headers = new Headers(options.headers);
+  headers.set("Authorization", "Bearer " + token);
+  const response = await fetch(url, { ...options, headers, redirect: "error" });
   if (!response.ok) {
     const details = await response.json().catch(() => null);
     throw new Error(`HTTP ${response.status} ${details?.error ?? response.statusText}`);
   }
-  if (command !== "pull") return response.json();
-  await download(response, second!);
+  return response;
+}
+
+export async function remote(command: "push" | "pull" | "tree", args: string[]) {
+  if (command === "tree") {
+    const { positionals, values } = parseArgs({
+      args, allowPositionals: true,
+      options: { ...auth, prefix: str, depth: str, limit: str, offset: str },
+    });
+    const [workspace] = positionals;
+    if (!workspace || positionals.length !== 1) throw new Error("Usage: inf8n tree WS");
+    const { prefix, depth, limit, offset } = values;
+    return (await request(values, "/api/tree", { workspace, prefix, depth, limit, offset })).json();
+  }
+
+  if (command === "push") {
+    const { positionals, values } = parseArgs({
+      args, allowPositionals: true, options: { ...auth, "if-version": str, mime: str },
+    });
+    const [workspace, localPath, path] = positionals;
+    if (!workspace || !localPath || !path || positionals.length !== 3) {
+      throw new Error("Usage: inf8n push WS LOCAL PATH");
+    }
+    const params = { workspace, path, ifVersion: values["if-version"] };
+    const response = await request(values, "/api/files", params, {
+      method: "PUT",
+      body: await openAsBlob(localPath),
+      headers: values.mime ? { "Content-Type": values.mime } : {},
+    });
+    return response.json();
+  }
+
+  const { positionals, values } = parseArgs({ args, allowPositionals: true, options: auth });
+  const [workspace, path, localPath] = positionals;
+  if (!workspace || !path || !localPath || positionals.length !== 3) {
+    throw new Error("Usage: inf8n pull WS PATH LOCAL");
+  }
+  const response = await request(values, "/api/files", { workspace, path });
+  await download(response, localPath);
   return {
-    path: first, version: Number(response.headers.get("x-file-version")),
+    path, version: Number(response.headers.get("x-file-version")),
     size: Number(response.headers.get("content-length")), type: response.headers.get("x-file-type"),
   };
 }

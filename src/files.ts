@@ -26,15 +26,19 @@ export function filePath(path: string | null) {
   return path;
 }
 
-function checkParents(db: DatabaseSync, workspaceId: number, path: string) {
+// With BINARY collation, '0' immediately follows '/': only descendants match.
+function descendantBounds(path: string) {
+  return [path + "/", path + "0"] as const;
+}
+
+function checkPathConflicts(db: DatabaseSync, workspaceId: number, path: string) {
   const parent = db.prepare("SELECT 1 FROM current_files WHERE workspace_id = ? AND path = ?");
   for (let i = path.indexOf("/"); i !== -1; i = path.indexOf("/", i + 1)) {
     if (parent.get(workspaceId, path.slice(0, i))) throw new ApiError(409, "PATH_CONFLICT");
   }
-  // With BINARY collation, '0' immediately follows '/': only descendants match.
   const child = db.prepare(`
     SELECT 1 FROM current_files WHERE workspace_id = ? AND path >= ? AND path < ? LIMIT 1
-  `).get(workspaceId, path + "/", path + "0");
+  `).get(workspaceId, ...descendantBounds(path));
   if (child) throw new ApiError(409, "PATH_CONFLICT");
 }
 
@@ -48,15 +52,20 @@ export function readFile(db: DatabaseSync, workspaceId: number, path: string) {
   return { hash: String(row.hash), type: String(row.type), size: Number(row.size), version: Number(row.version) };
 }
 
-export function tree(
-  db: DatabaseSync, workspaceId: number, prefix: string, depth: number | undefined,
-  limit: number, offset: number,
-) {
+interface TreeOptions {
+  prefix: string;
+  depth?: number;
+  limit: number;
+  offset: number;
+}
+
+export function tree(db: DatabaseSync, workspaceId: number, options: TreeOptions) {
+  const { prefix, depth, limit, offset } = options;
   const conditions = ["workspace_id = ?"];
   const args: (string | number)[] = [workspaceId];
   if (prefix) {
     conditions.push("path >= ? AND path < ?");
-    args.push(prefix + "/", prefix + "0");
+    args.push(...descendantBounds(prefix));
   }
   if (depth !== undefined) {
     conditions.push("length(path) - length(replace(path, '/', '')) < ?");
@@ -84,21 +93,30 @@ function fileType(path: string, text: boolean, contentType?: string) {
   return /\.(md|markdown)$/i.test(path) ? "markdown" : "text";
 }
 
-export function changeFile(
-  db: DatabaseSync, token: string, workspace: string, path: string,
-  expected: number | undefined, blob: Awaited<ReturnType<typeof stageBlob>> | null,
-  contentType?: string,
-) {
+interface FileChange {
+  token: string;
+  workspace: string;
+  path: string;
+  expected?: number;
+  blob: Awaited<ReturnType<typeof stageBlob>> | null;
+  contentType?: string;
+}
+
+export function changeFile(db: DatabaseSync, change: FileChange) {
+  const { token, workspace, path, expected, blob, contentType } = change;
   db.exec("BEGIN IMMEDIATE");
   try {
     const { workspaceId, tokenId } = authorize(db, token, workspace, true);
-    const current = db.prepare("SELECT version FROM current_files WHERE workspace_id = ? AND path = ?")
-      .get(workspaceId, path);
-    if ((!blob && !current) || current?.version !== expected) {
-      throw new ApiError(409, "OCC_CONFLICT");
-    }
+    // current_files omits deletions; a tombstone still has a path version.
+    const latest = db.prepare(`
+      SELECT version, hash FROM file_revisions
+      WHERE workspace_id = ? AND path = ? ORDER BY version DESC LIMIT 1
+    `).get(workspaceId, path);
+    const exists = latest?.hash != null;
+    const matches = expected === undefined ? !exists : expected === (latest?.version ?? 0);
+    if (!matches || (!blob && !exists)) throw new ApiError(409, "OCC_CONFLICT");
 
-    if (blob && !current) checkParents(db, workspaceId, path);
+    if (!exists) checkPathConflicts(db, workspaceId, path);
     const type = blob ? fileType(path, blob.text, contentType) : null;
     blob?.persist();
     const version = Number(db.prepare(`
@@ -118,7 +136,8 @@ export function changeFile(
       db.prepare("DELETE FROM current_files WHERE workspace_id = ? AND path = ?").run(workspaceId, path);
     }
     db.exec("COMMIT");
-    return blob ? { path, version, type, size: blob.size } : { path, version, deleted: true };
+    const metadata = blob ? { path, version, type, size: blob.size } : { path, version, deleted: true };
+    return { created: !exists, metadata };
   } catch (error) {
     if (db.isTransaction) db.exec("ROLLBACK");
     throw error;

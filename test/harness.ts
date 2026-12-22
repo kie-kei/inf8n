@@ -16,10 +16,14 @@ function tempDir(t: TestContext) {
   return dir;
 }
 
-function run(command: string, dir: string) {
-  return spawnSync(process.execPath, [cli, command, "--data-dir", dir], {
-    encoding: "utf8", timeout: 5000,
+export function invokeCli(args: string[], env: NodeJS.ProcessEnv = {}) {
+  return spawnSync(process.execPath, [cli, ...args], {
+    env: { ...process.env, ...env }, encoding: "utf8", timeout: 5000,
   });
+}
+
+function run(command: string, dir: string) {
+  return invokeCli([command, "--data-dir", dir]);
 }
 
 function init(dir: string) {

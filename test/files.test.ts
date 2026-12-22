@@ -1,14 +1,13 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
-import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { cli, init, serve, tempDir } from "./harness.ts";
+import { invokeCli, init, serve, tempDir } from "./harness.ts";
 
 async function setup(t: TestContext) {
   const dir = tempDir(t);
-  const { agentToken, adminToken } = init(dir);
+  const { agentToken } = init(dir);
   let server = await serve(t, dir);
   function request(route: string, options: RequestInit = {}) {
     return fetch(server.url + route, {
@@ -25,7 +24,7 @@ async function setup(t: TestContext) {
     await server.stop();
     server = await serve(t, dir);
   }
-  return { dir, agentToken, adminToken, request, file, restart, get server() { return server; } };
+  return { dir, agentToken, request, file, restart, get server() { return server; } };
 }
 
 test("a Markdown upload round-trips exact bytes and path version after restart", async (t) => {
@@ -137,10 +136,7 @@ test("CLI push, pull and tree preserve binary data and reject stale edits", asyn
   const bytes = Buffer.of(0xff, 0x00, 0x0d, 0x0a);
   writeFileSync(source, bytes);
   function invoke(...args: string[]) {
-    return spawnSync(process.execPath, [cli, ...args], {
-      env: { ...process.env, INF8N_URL: server.url, INF8N_TOKEN: agentToken },
-      encoding: "utf8", timeout: 5000,
-    });
+    return invokeCli(args, { INF8N_URL: server.url, INF8N_TOKEN: agentToken });
   }
   function remote(...args: string[]) {
     const result = invoke(...args);
@@ -162,6 +158,11 @@ test("CLI push, pull and tree preserve binary data and reject stale edits", asyn
   assert.ok(!stale.stderr.includes(agentToken));
   remote("push", "default", source, "a.txt");
   assert.deepEqual(remote("tree", "default", "--limit", "1", "--offset", "1").files, [next]);
+  const retyped = remote("push", "default", source, path, "--if-version", "2", "--mime", "application/octet-stream");
+  assert.deepEqual(retyped, { path, size: 7, type: "binary", version: 4 });
+  const downloaded = join(local, "retyped");
+  assert.deepEqual(remote("pull", "default", path, downloaded), retyped);
+  assert.deepEqual(readFileSync(downloaded), readFileSync(source));
   assert.equal(invoke("pull", "default", path, dest).status, 1);
   assert.deepEqual(readFileSync(dest), bytes);
 });
@@ -200,6 +201,21 @@ test("file routes require a valid workspace grant and reject invalid preconditio
     assert.equal(response.headers.get("www-authenticate"), "Bearer");
   }
   assert.equal((await request("/api/files?workspace=other&path=a", { method: "PUT" })).status, 404);
-  assert.equal((await request("/api/files?workspace=default&path=a&ifVersion=0", { method: "PUT" })).status, 400);
+  assert.equal((await request("/api/files?workspace=default&path=a&ifVersion=-1", { method: "PUT" })).status, 400);
   assert.equal((await file("a")).status, 404);
+});
+
+test("conditional creation compares zero and the latest tombstone, without losing create-only mode", async (t) => {
+  const { file } = await setup(t);
+  const put = (expected?: number) => file("path", { method: "PUT", body: "content" }, expected);
+  assert.equal((await put(0)).status, 201);
+  assert.equal((await file("path", { method: "DELETE" }, 1)).status, 200);
+  assert.equal((await put(0)).status, 409);
+  assert.equal((await put(1)).status, 409);
+  const recreated = await put(2);
+  assert.equal(recreated.status, 201);
+  assert.equal((await recreated.json()).version, 3);
+  assert.equal((await put()).status, 409);
+  assert.equal((await file("path", { method: "DELETE" }, 3)).status, 200);
+  assert.equal((await put()).status, 201);
 });
