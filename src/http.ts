@@ -39,6 +39,10 @@ function integer(params: URLSearchParams, name: string, min: number, max = Numbe
   return n;
 }
 
+function pagination(params: URLSearchParams) {
+  return [integer(params, "limit", 1, 500) ?? 100, integer(params, "offset", 0) ?? 0] as const;
+}
+
 async function readJson(req: IncomingMessage): Promise<unknown> {
   const chunks: Buffer[] = [];
   let size = 0;
@@ -81,15 +85,15 @@ export function createApi(db: DatabaseSync, dataDir: string) {
     if (req.method === "GET" && revision) {
       const rev = Number(revision[1]);
       if (!Number.isSafeInteger(rev)) throw new ApiError(400, "INVALID_PARAMETER");
-      const details = revisionDetails(db, user, rev, integer(params, "limit", 1, 500), integer(params, "offset", 0));
+      const details = revisionDetails(db, user, rev, ...pagination(params));
       return json(res, 200, details);
     }
     if (req.method === "GET" && route === "/api/history") {
-      const page = history(db, user, integer(params, "limit", 1, 500), integer(params, "offset", 0));
+      const page = history(db, user, ...pagination(params));
       return json(res, 200, page);
     }
     if (req.method === "GET" && route === "/api/workspaces") {
-      const page = listWorkspaces(db, user, integer(params, "limit", 1, 500), integer(params, "offset", 0));
+      const page = listWorkspaces(db, user, ...pagination(params));
       // Preserve the original single-page response for clients without pagination.
       return json(res, 200, params.size || page.truncated ? page : { workspaces: page.workspaces });
     }
@@ -121,11 +125,11 @@ export function createApi(db: DatabaseSync, dataDir: string) {
     if (route === "/api/tree") {
       if (req.method !== "GET") throw new ApiError(405, "METHOD_NOT_ALLOWED");
       const prefix = params.get("prefix");
+      const [limit, offset] = pagination(params);
       const result = tree(db, workspaceId, {
         prefix: prefix ? filePath(prefix) : "",
         depth: integer(params, "depth", 1),
-        limit: integer(params, "limit", 1, 500) ?? 100,
-        offset: integer(params, "offset", 0) ?? 0,
+        limit, offset,
       });
       return json(res, 200, result);
     }

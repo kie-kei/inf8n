@@ -2,6 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { summarizeRevisions } from "./revisions.ts";
 
 const databaseName = "inf8n.sqlite";
 
@@ -40,6 +41,19 @@ const migrations = [
       PRIMARY KEY (workspace_id, path, scope)
     ) STRICT;`,
   `CREATE INDEX changes_by_revision ON file_revisions(version, workspace_id, path);`,
+  `ALTER TABLE revisions ADD COLUMN summary TEXT;
+    CREATE VIEW revision_changes AS
+    SELECT f.workspace_id, f.path, f.version, f.type, f.size,
+      CASE
+        WHEN f.hash IS NULL THEN 'deleted'
+        WHEN (SELECT old.hash FROM file_revisions old
+              WHERE old.workspace_id = f.workspace_id AND old.path = f.path
+                AND old.version < f.version ORDER BY old.version DESC LIMIT 1) IS NULL
+          THEN 'created'
+        ELSE 'modified'
+      END AS kind
+    FROM file_revisions f;
+    ${summarizeRevisions};`,
 ];
 
 export function openStorage(dataDir: string, beforeCommit?: (db: DatabaseSync) => void) {

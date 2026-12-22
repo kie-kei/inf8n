@@ -2,7 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { stageBlob } from "./cas.ts";
 import { authorize } from "./access.ts";
 import { checkPathPolicy } from "./rules.ts";
-import { applyRevision, beginRevision } from "./revisions.ts";
+import { applyRevision, beginRevision, requireSnapshot } from "./revisions.ts";
 import { transaction } from "./storage.ts";
 import { ApiError } from "./validation.ts";
 
@@ -32,9 +32,7 @@ function latestFile(db: DatabaseSync, workspaceId: number, path: string, rev = N
 }
 
 export function readFile(db: DatabaseSync, workspaceId: number, path: string, rev?: number) {
-  if (rev !== undefined && !db.prepare("SELECT 1 FROM revisions WHERE id = ?").get(rev)) {
-    throw new ApiError(404, "NOT_FOUND");
-  }
+  if (rev !== undefined) requireSnapshot(db, rev);
   const row = latestFile(db, workspaceId, path, rev);
   if (row?.hash == null) throw new ApiError(404, "NOT_FOUND");
   return { hash: String(row.hash), type: String(row.type), size: Number(row.size), version: Number(row.version) };

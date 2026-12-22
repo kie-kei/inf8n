@@ -121,7 +121,7 @@ unset INF8N_TOKEN
 
 ## История и откат
 
-- `GET /api/history?limit=100&offset=0` — `revisions` от новых к старым (`rev`, `createdAt` в UTC). Администратор также получает глобальный `headRev` (0 для пустой базы), а в каждой записи — `parentRev`, `tokenId`, `authorRole`, `message`. Секреты токенов не возвращаются.
+- `GET /api/history?limit=100&offset=0` — `revisions` от новых к старым (`rev`, `createdAt` в UTC). Администратор также получает глобальный `headRev` (0 для пустой базы), а в каждой записи — `parentRev`, `tokenId`, `authorRole`, `message` и `summary` (число созданных, изменённых и удалённых файлов). Секреты токенов не возвращаются.
 - `GET /api/revisions/12?limit=100&offset=0` — запись ревизии и список `changes` по workspace и пути. Для каждого изменения: `workspace`, `path`, `kind` (created, modified или deleted), `type`, `size` (последние два — null при удалении).
 - Оба списка сначала учитывают текущие права, затем пагинацию (`limit` от 1 до 500, `truncated`, `nextOffset`). Ревизии без доступных изменений скрыты, их детали возвращают 404.
 - `GET /api/files?workspace=default&path=a.md&rev=12` — состояние файла на ревизию 12, даже если его меняли раньше. Заголовок `X-File-Version` — версия самого пути. Несуществующий или удалённый на тот момент файл — 404. Параметр `rev` допустим только при чтении.

@@ -68,6 +68,7 @@ test("history filters before pagination, hides private revisions and admin metad
   assert.equal(owner.revisions[0].parentRev, 4);
   assert.match(owner.revisions[0].message, /notes/);
   assert.equal(typeof owner.revisions[0].tokenId, "number");
+  assert.deepEqual(owner.revisions[0].summary, { created: 1, modified: 0, deleted: 0 });
   const page = await (await api("history?limit=2", agent)).json();
   assert.deepEqual(page, {
     revisions: [
@@ -131,7 +132,11 @@ test("admin rollback restores only the selected workspace and preserves prior sn
   assert.equal(result.status, 201);
   assert.deepEqual(await result.json(), { rev: 9, changed: 3 });
   await restart();
+  const history = await (await api("history")).json();
+  assert.equal(history.headRev, 9);
+  assert.deepEqual(history.revisions[0].summary, { created: 1, modified: 1, deleted: 1 });
   const details = await (await api("revisions/9")).json();
+  assert.deepEqual(details.summary, history.revisions[0].summary);
   assert.equal(details.parentRev, expectedHead);
   assert.equal(details.changes.length, 3);
   const a = await api("files?workspace=default&path=a.md");
@@ -197,6 +202,9 @@ test("global rollback creates one mixed revision with paginated, permission-filt
   assert.deepEqual(await result.json(), { rev: 6, changed: 3 });
   assert.equal((await api("tokens?id=" + owner.id, undefined, { method: "DELETE" })).status, 200);
   await restart();
+  const restored = await (await api("history")).json();
+  assert.equal(restored.headRev, 6);
+  assert.deepEqual(restored.revisions[0].summary, { created: 1, modified: 1, deleted: 1 });
   const details = await (await api("revisions/6")).json();
   assert.equal(details.tokenId, owner.id);
   assert.equal(details.authorRole, "admin");
