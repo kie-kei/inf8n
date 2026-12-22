@@ -1,30 +1,8 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { stageBlob } from "./cas.ts";
-import { workspaceAccess } from "./storage.ts";
-
-export class ApiError extends Error {
-  status: number;
-  constructor(status: number, code: string) {
-    super(code);
-    this.status = status;
-  }
-}
-
-export function authorize(db: DatabaseSync, token: string, workspace: string, writing: boolean) {
-  const access = workspaceAccess(db, token, workspace);
-  if (!access) throw new ApiError(401, "UNAUTHORIZED");
-  if (!access.workspaceId) throw new ApiError(404, "NOT_FOUND");
-  if (writing && !access.writable) throw new ApiError(403, "FORBIDDEN");
-  return { workspaceId: access.workspaceId, tokenId: access.tokenId };
-}
-
-export function filePath(path: string | null) {
-  if (!path || path !== path.normalize("NFC") || /[\\\p{Cc}]/u.test(path) ||
-      /^[a-z]:\//i.test(path) || path.split("/").some(part => !part || part === "." || part === "..")) {
-    throw new ApiError(400, "INVALID_PATH");
-  }
-  return path;
-}
+import { authorize } from "./access.ts";
+import { checkPathPolicy } from "./rules.ts";
+import { ApiError } from "./validation.ts";
 
 // With BINARY collation, '0' immediately follows '/': only descendants match.
 function descendantBounds(path: string) {
@@ -106,13 +84,14 @@ export function changeFile(db: DatabaseSync, change: FileChange) {
   const { token, workspace, path, expected, blob, contentType } = change;
   db.exec("BEGIN IMMEDIATE");
   try {
-    const { workspaceId, tokenId } = authorize(db, token, workspace, true);
+    const { workspaceId, tokenId, admin } = authorize(db, token, workspace, true);
     // current_files omits deletions; a tombstone still has a path version.
     const latest = db.prepare(`
       SELECT version, hash FROM file_revisions
       WHERE workspace_id = ? AND path = ? ORDER BY version DESC LIMIT 1
     `).get(workspaceId, path);
     const exists = latest?.hash != null;
+    if (!admin) checkPathPolicy(db, workspaceId, path, !exists && blob !== null);
     const matches = expected === undefined ? !exists : expected === (latest?.version ?? 0);
     if (!matches || (!blob && !exists)) throw new ApiError(409, "OCC_CONFLICT");
 

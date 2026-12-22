@@ -4,11 +4,45 @@ import { parseArgs } from "node:util";
 import { remote } from "./client.ts";
 import { createApi } from "./http.ts";
 import { initialize, openStorage } from "./storage.ts";
+import { createToken, listTokens, revokeToken } from "./tokens.ts";
 
 process.umask(0o077);
 
+function tokenCommand(args: string[]) {
+  const { positionals, values } = parseArgs({
+    args, allowPositionals: true,
+    options: { "data-dir": { type: "string" }, role: { type: "string" }, grants: { type: "string" } },
+  });
+  const dir = values["data-dir"];
+  const admin = process.env.INF8N_TOKEN;
+  if (!dir || !admin) throw new Error("Specify --data-dir and set INF8N_TOKEN to an admin token");
+  const [action, id] = positionals;
+  const db = openStorage(dir);
+  try {
+    if (action === "create" && positionals.length === 1 && values.role) {
+      let grants: unknown;
+      try { grants = JSON.parse(values.grants ?? "[]"); }
+      catch { throw new Error("--grants must be a JSON array"); }
+      return createToken(db, admin, { role: values.role, grants });
+    }
+    if (values.grants === undefined && values.role === undefined) {
+      if (action === "list" && positionals.length === 1) return listTokens(db, admin);
+      if (action === "revoke" && positionals.length === 2 && id && /^\d+$/.test(id)) {
+        return revokeToken(db, admin, Number(id));
+      }
+    }
+    throw new Error("Usage: inf8n token create --role ROLE [--grants JSON] | list | revoke ID --data-dir DIR");
+  } finally {
+    db.close();
+  }
+}
+
 async function main() {
   const action = process.argv[2];
+  if (action === "token") {
+    console.log(JSON.stringify(tokenCommand(process.argv.slice(3))));
+    return;
+  }
   if (action === "push" || action === "pull") {
     console.log(JSON.stringify(await remote(action, process.argv.slice(3))));
     return;
@@ -20,7 +54,7 @@ async function main() {
   const dir = values["data-dir"];
   const [command] = positionals;
   if (!dir || positionals.length !== 1 || (command !== "init" && command !== "serve")) {
-    throw new Error("Usage: inf8n push WS LOCAL PATH | pull WS PATH LOCAL | init|serve --data-dir DIR [--port PORT]");
+    throw new Error("Usage: inf8n push WS LOCAL PATH | pull WS PATH LOCAL | token create|list|revoke | init|serve --data-dir DIR [--port PORT]");
   }
   if (command === "init") {
     if (values.port !== undefined) throw new Error("--port is only valid for serve");

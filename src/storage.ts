@@ -11,7 +11,7 @@ export function openStorage(dataDir: string) {
   const db = new DatabaseSync(path, { timeout: 5000 });
   try {
     db.exec("PRAGMA synchronous = FULL; BEGIN IMMEDIATE");
-    const version = db.prepare("PRAGMA user_version").get()?.user_version;
+    let version = db.prepare("PRAGMA user_version").get()?.user_version;
     if (version === 1) {
       db.exec(`
         CREATE TABLE revisions (
@@ -38,7 +38,31 @@ export function openStorage(dataDir: string) {
         ) STRICT;
         PRAGMA user_version = 2;
       `);
-    } else if (version !== 2) {
+      version = 2;
+    }
+    if (version === 2) {
+      db.exec(`
+        ALTER TABLE tokens ADD COLUMN revoked_at TEXT;
+        CREATE VIEW active_tokens AS
+          SELECT id, role, token_hash FROM tokens WHERE revoked_at IS NULL;
+        PRAGMA user_version = 3;
+      `);
+      version = 3;
+    }
+    if (version === 3) {
+      db.exec(`
+        CREATE TABLE path_rules (
+          workspace_id INTEGER NOT NULL REFERENCES workspaces(id),
+          path TEXT NOT NULL,
+          scope TEXT NOT NULL CHECK (scope IN ('exact', 'subtree')),
+          mode TEXT NOT NULL CHECK (mode IN ('protected', 'append-only')),
+          PRIMARY KEY (workspace_id, path, scope)
+        ) STRICT;
+        PRAGMA user_version = 4;
+      `);
+      version = 4;
+    }
+    if (version !== 4) {
       throw new Error("Data directory not initialized or schema unsupported");
     }
     db.exec("COMMIT");
@@ -49,43 +73,26 @@ export function openStorage(dataDir: string) {
   }
 }
 
-function digest(token: string) {
+export function digest(token: string) {
   return createHash("sha256").update(token).digest("hex");
 }
 
-export function workspaceAccess(db: DatabaseSync, token: string, workspace: string) {
-  const grant = db.prepare(`
-    SELECT t.id AS tokenId, w.id AS workspaceId, t.role, g.access
-    FROM tokens t
-    LEFT JOIN workspaces w ON w.name = ?
-    LEFT JOIN workspace_grants g ON g.workspace_id = w.id AND g.token_id = t.id
-    WHERE t.token_hash = ?
-  `).get(workspace, digest(token));
-  if (!grant) return null;
-  const admin = grant.role === "admin";
-  return {
-    tokenId: Number(grant.tokenId),
-    workspaceId: grant.workspaceId && (admin || grant.access) ? Number(grant.workspaceId) : null,
-    writable: admin || (grant.role === "agent" && grant.access === "rw"),
-  };
+export function transaction<T>(db: DatabaseSync, fn: () => T): T {
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const result = fn();
+    db.exec("COMMIT");
+    return result;
+  } catch (error) {
+    if (db.isTransaction) db.exec("ROLLBACK");
+    throw error;
+  }
 }
 
-export function listWorkspaces(db: DatabaseSync, token: string) {
-  const identity = db.prepare("SELECT id, role FROM tokens WHERE token_hash = ?")
-    .get(digest(token));
-  if (!identity) return null;
-
-  const rows = identity.role === "admin"
-    ? db.prepare("SELECT name, 'rw' AS access, 1 AS can_publish FROM workspaces ORDER BY name").all()
-    : db.prepare(`
-        SELECT w.name, g.access, g.can_publish
-        FROM workspace_grants g JOIN workspaces w ON w.id = g.workspace_id
-        WHERE g.token_id = ? ORDER BY w.name
-      `).all(identity.id!);
-
-  return rows.map(({ name, access, can_publish }) => ({
-    name, access, publish: can_publish === 1,
-  }));
+export function issueToken(db: DatabaseSync, role: "admin" | "agent" | "reader") {
+  const token = "inf8n_" + randomBytes(32).toString("base64url");
+  const result = db.prepare("INSERT INTO tokens(role, token_hash) VALUES (?, ?)").run(role, digest(token));
+  return { id: Number(result.lastInsertRowid), token };
 }
 
 export function initialize(dataDir: string) {
@@ -118,15 +125,12 @@ export function initialize(dataDir: string) {
     `);
     const workspace = "default";
     const ws = db.prepare("INSERT INTO workspaces(name) VALUES (?)").run(workspace);
-    const issue = db.prepare("INSERT INTO tokens(role, token_hash) VALUES (?, ?)");
-    const adminToken = "inf8n_" + randomBytes(32).toString("base64url");
-    const agentToken = "inf8n_" + randomBytes(32).toString("base64url");
-    issue.run("admin", digest(adminToken));
-    const agent = issue.run("agent", digest(agentToken));
+    const admin = issueToken(db, "admin");
+    const agent = issueToken(db, "agent");
     db.prepare("INSERT INTO workspace_grants(token_id, workspace_id, access) VALUES (?, ?, 'rw')")
-      .run(agent.lastInsertRowid, ws.lastInsertRowid);
+      .run(agent.id, ws.lastInsertRowid);
     db.exec("COMMIT");
-    return { workspace, adminToken, agentToken };
+    return { workspace, adminToken: admin.token, agentToken: agent.token };
   } finally {
     db.close(); // SQLite rolls back any uncommitted transaction on close.
   }

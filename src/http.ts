@@ -4,12 +4,16 @@ import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { pipeline } from "node:stream/promises";
 import { blobDirectory, stageBlob } from "./cas.ts";
-import { ApiError, authorize, changeFile, filePath, readFile, tree } from "./files.ts";
-import { listWorkspaces } from "./storage.ts";
+import { changeFile, readFile, tree } from "./files.ts";
+import { authorize, createWorkspace, listWorkspaces, requireAdmin } from "./access.ts";
+import { listRules, replaceRules } from "./rules.ts";
+import { createToken, listTokens, revokeToken } from "./tokens.ts";
+import { ApiError, filePath } from "./validation.ts";
 
 // URLSearchParams alone silently replaces malformed UTF-8 with U+FFFD.
 function parseQuery(raw: string) {
   const params = new URLSearchParams();
+  if (!raw) return params;
   for (const pair of raw.split("&")) {
     const index = pair.indexOf("=");
     if (index < 0) throw new ApiError(400, "INVALID_PARAMETER");
@@ -34,6 +38,21 @@ function integer(params: URLSearchParams, name: string, min: number, max = Numbe
   return n;
 }
 
+async function readJson(req: IncomingMessage): Promise<unknown> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > 64 * 1024) throw new ApiError(413, "BODY_TOO_LARGE");
+    chunks.push(chunk);
+  }
+  try {
+    return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)));
+  } catch {
+    throw new ApiError(400, "INVALID_JSON");
+  }
+}
+
 function json(res: ServerResponse, status: number, value: unknown) {
   res.writeHead(status, { "Content-Type": "application/json; charset=utf-8" });
   res.end(JSON.stringify(value));
@@ -46,15 +65,39 @@ export function createApi(db: DatabaseSync, dataDir: string) {
     if (req.method === "GET" && route === "/health") return json(res, 200, { status: "ok" });
     const token = /^Bearer +(\S+)$/i.exec(req.headers.authorization ?? "")?.[1];
     if (!token) throw new ApiError(401, "UNAUTHORIZED");
+    const params = parseQuery(query.join("?"));
     if (req.method === "GET" && route === "/api/workspaces") {
-      const workspaces = listWorkspaces(db, token);
-      if (!workspaces) throw new ApiError(401, "UNAUTHORIZED");
-      return json(res, 200, { workspaces });
+      const page = listWorkspaces(db, token, integer(params, "limit", 1, 500), integer(params, "offset", 0));
+      // Preserve the original single-page response for clients without pagination.
+      return json(res, 200, params.size || page.truncated ? page : { workspaces: page.workspaces });
+    }
+    if (req.method === "DELETE" && route === "/api/tokens") {
+      const id = integer(params, "id", 1);
+      if (id === undefined) throw new ApiError(400, "INVALID_PARAMETER");
+      return json(res, 200, revokeToken(db, token, id));
+    }
+    if (req.method === "GET" && route === "/api/tokens") {
+      return json(res, 200, listTokens(db, token));
+    }
+    if (req.method === "POST" && route === "/api/tokens") {
+      requireAdmin(db, token);
+      return json(res, 201, createToken(db, token, await readJson(req)));
+    }
+    if (req.method === "POST" && route === "/api/workspaces") {
+      requireAdmin(db, token);
+      return json(res, 201, createWorkspace(db, token, await readJson(req)));
+    }
+    const workspace = params.get("workspace") ?? "";
+    if (route === "/api/rules") {
+      if (req.method === "GET") return json(res, 200, listRules(db, token, workspace));
+      if (req.method === "PUT") {
+        requireAdmin(db, token);
+        return json(res, 200, replaceRules(db, token, workspace, await readJson(req)));
+      }
+      throw new ApiError(405, "METHOD_NOT_ALLOWED");
     }
     if (route !== "/api/files" && route !== "/api/tree") throw new ApiError(404, "NOT_FOUND");
 
-    const params = parseQuery(query.join("?"));
-    const workspace = params.get("workspace") ?? "";
     const { workspaceId } = authorize(db, token, workspace, req.method !== "GET");
     if (route === "/api/tree") {
       if (req.method !== "GET") throw new ApiError(405, "METHOD_NOT_ALLOWED");
