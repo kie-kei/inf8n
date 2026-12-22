@@ -39,6 +39,7 @@ const migrations = [
       mode TEXT NOT NULL CHECK (mode IN ('protected', 'append-only')),
       PRIMARY KEY (workspace_id, path, scope)
     ) STRICT;`,
+  `CREATE INDEX changes_by_revision ON file_revisions(version, workspace_id, path);`,
 ];
 
 export function openStorage(dataDir: string, beforeCommit?: (db: DatabaseSync) => void) {

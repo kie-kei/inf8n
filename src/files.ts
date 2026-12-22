@@ -2,6 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { stageBlob } from "./cas.ts";
 import { authorize } from "./access.ts";
 import { checkPathPolicy } from "./rules.ts";
+import { applyRevision, beginRevision } from "./revisions.ts";
 import { transaction } from "./storage.ts";
 import { ApiError } from "./validation.ts";
 
@@ -21,13 +22,21 @@ function checkPathConflicts(db: DatabaseSync, workspaceId: number, path: string)
   if (child) throw new ApiError(409, "PATH_CONFLICT");
 }
 
-export function readFile(db: DatabaseSync, workspaceId: number, path: string) {
-  const row = db.prepare(`
-    SELECT version, hash, type, size FROM current_files
-    JOIN file_revisions USING (workspace_id, path, version)
-    WHERE workspace_id = ? AND path = ?
-  `).get(workspaceId, path);
-  if (!row) throw new ApiError(404, "NOT_FOUND");
+function latestFile(db: DatabaseSync, workspaceId: number, path: string, rev = Number.MAX_SAFE_INTEGER) {
+  // Select before checking hash: a tombstone must mask earlier versions.
+  return db.prepare(`
+    SELECT version, hash, type, size FROM file_revisions
+    WHERE workspace_id = ? AND path = ? AND version <= ?
+    ORDER BY version DESC LIMIT 1
+  `).get(workspaceId, path, rev);
+}
+
+export function readFile(db: DatabaseSync, workspaceId: number, path: string, rev?: number) {
+  if (rev !== undefined && !db.prepare("SELECT 1 FROM revisions WHERE id = ?").get(rev)) {
+    throw new ApiError(404, "NOT_FOUND");
+  }
+  const row = latestFile(db, workspaceId, path, rev);
+  if (row?.hash == null) throw new ApiError(404, "NOT_FOUND");
   return { hash: String(row.hash), type: String(row.type), size: Number(row.size), version: Number(row.version) };
 }
 
@@ -85,11 +94,7 @@ export function changeFile(db: DatabaseSync, change: FileChange) {
   const { token, workspace, path, expected, blob, contentType } = change;
   return transaction(db, () => {
     const { workspaceId, tokenId, admin } = authorize(db, token, workspace, "write");
-    // current_files omits deletions; a tombstone still has a path version.
-    const latest = db.prepare(`
-      SELECT version, hash FROM file_revisions
-      WHERE workspace_id = ? AND path = ? ORDER BY version DESC LIMIT 1
-    `).get(workspaceId, path);
+    const latest = latestFile(db, workspaceId, path);
     const exists = latest?.hash != null;
     if (!admin) checkPathPolicy(db, workspaceId, path, !exists && blob ? "create" : "modify");
     const matches = expected === undefined ? !exists : expected === (latest?.version ?? 0);
@@ -98,22 +103,12 @@ export function changeFile(db: DatabaseSync, change: FileChange) {
     if (!exists) checkPathConflicts(db, workspaceId, path);
     const type = blob ? fileType(path, blob.text, contentType) : null;
     blob?.persist();
-    const version = Number(db.prepare(`
-      INSERT INTO revisions(parent, token_id, message)
-      VALUES (coalesce((SELECT max(id) FROM revisions), 0), ?, ?)
-    `).run(tokenId, (blob ? "Write " : "Delete ") + path).lastInsertRowid);
+    const version = beginRevision(db, tokenId, (blob ? "Write " : "Delete ") + path);
     db.prepare(`
       INSERT INTO file_revisions(workspace_id, path, version, hash, type, size)
       VALUES (?, ?, ?, ?, ?, ?)
     `).run(workspaceId, path, version, blob?.hash ?? null, type, blob?.size ?? null);
-    if (blob) {
-      db.prepare(`
-        INSERT INTO current_files(workspace_id, path, version) VALUES (?, ?, ?)
-        ON CONFLICT(workspace_id, path) DO UPDATE SET version = excluded.version
-      `).run(workspaceId, path, version);
-    } else {
-      db.prepare("DELETE FROM current_files WHERE workspace_id = ? AND path = ?").run(workspaceId, path);
-    }
+    applyRevision(db, version);
     const metadata = blob ? { path, version, type, size: blob.size } : { path, version, deleted: true };
     return { created: !exists, metadata };
   });

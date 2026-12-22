@@ -6,6 +6,7 @@ import { pipeline } from "node:stream/promises";
 import { blobDirectory, stageBlob } from "./cas.ts";
 import { changeFile, readFile, tree } from "./files.ts";
 import { authenticate, authorize, createWorkspace, listWorkspaces } from "./access.ts";
+import { history, revisionDetails, rollback } from "./history.ts";
 import { listRules, replaceRules } from "./rules.ts";
 import { createToken, listTokens, revokeToken } from "./tokens.ts";
 import { ApiError, filePath } from "./validation.ts";
@@ -67,9 +68,25 @@ export function createApi(db: DatabaseSync, dataDir: string) {
     if (!token) throw new ApiError(401, "UNAUTHORIZED");
     const user = authenticate(db, token);
     const params = parseQuery(query.join("?"));
-    if ((route === "/api/tokens" || route === "/api/rules" ||
+    if ((route === "/api/tokens" || route === "/api/rules" || route === "/api/rollback" ||
         (route === "/api/workspaces" && req.method === "POST")) && user.role !== "admin") {
       throw new ApiError(403, "FORBIDDEN");
+    }
+    if (req.method === "POST" && route === "/api/rollback") {
+      // Never silently widen a workspace rollback to all workspaces.
+      if (params.size) throw new ApiError(400, "INVALID_PARAMETER");
+      return json(res, 201, rollback(db, token, await readJson(req)));
+    }
+    const revision = /^\/api\/revisions\/(\d+)$/.exec(route ?? "");
+    if (req.method === "GET" && revision) {
+      const rev = Number(revision[1]);
+      if (!Number.isSafeInteger(rev)) throw new ApiError(400, "INVALID_PARAMETER");
+      const details = revisionDetails(db, user, rev, integer(params, "limit", 1, 500), integer(params, "offset", 0));
+      return json(res, 200, details);
+    }
+    if (req.method === "GET" && route === "/api/history") {
+      const page = history(db, user, integer(params, "limit", 1, 500), integer(params, "offset", 0));
+      return json(res, 200, page);
     }
     if (req.method === "GET" && route === "/api/workspaces") {
       const page = listWorkspaces(db, user, integer(params, "limit", 1, 500), integer(params, "offset", 0));
@@ -114,7 +131,7 @@ export function createApi(db: DatabaseSync, dataDir: string) {
     }
     const path = filePath(params.get("path"));
     if (req.method === "GET") {
-      const file = readFile(db, workspaceId, path);
+      const file = readFile(db, workspaceId, path, integer(params, "rev", 0));
       res.setHeader("Content-Type", "application/octet-stream");
       res.setHeader("Content-Length", file.size);
       res.setHeader("X-File-Version", file.version);
@@ -122,6 +139,7 @@ export function createApi(db: DatabaseSync, dataDir: string) {
       return pipeline(createReadStream(join(blobs, file.hash)), res);
     }
     if (req.method === "PUT" || req.method === "DELETE") {
+      if (params.has("rev")) throw new ApiError(400, "INVALID_PARAMETER");
       const expected = integer(params, "ifVersion", 0);
       const blob = req.method === "PUT" ? await stageBlob(blobs, req) : null;
       try {

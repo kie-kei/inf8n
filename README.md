@@ -1,6 +1,6 @@
 # inf8n
 
-Личный сервер знаний для нескольких агентов. Сейчас CLI передаёт файлы через `push` и `pull`, а локальные `init`, `serve` и `token` управляют сервером и доступом. Workspaces, правила путей и дерево доступны через HTTP API.
+Личный сервер знаний для нескольких агентов. Сейчас CLI передаёт файлы через `push` и `pull`, а локальные `init`, `serve` и `token` управляют сервером и доступом. Workspaces, правила путей, дерево, история и откат доступны через HTTP API.
 
 В планах — Code Mode (`start` и `run`) для работы с данными на сервере. Навигация, поиск, история, откат и публикация будут доступны через SDK внутри `run`, без отдельных CLI-команд. Code Mode, MCP и удалённый деплой пока не реализованы.
 
@@ -113,11 +113,26 @@ unset INF8N_TOKEN
 | Метод | URL | Результат |
 |---|---|---|
 | PUT | `/api/files?workspace=WS&path=PATH[&ifVersion=N]` | 201 создание или 200 замена; JSON с path, version, type, size. Опциональный Content-Type задаёт MIME |
-| GET | `/api/files?workspace=WS&path=PATH` | Байты, Content-Length, X-File-Version, X-File-Type |
+| GET | `/api/files?workspace=WS&path=PATH[&rev=N]` | Байты, Content-Length, X-File-Version, X-File-Type. По умолчанию текущее состояние |
 | DELETE | `/api/files?workspace=WS&path=PATH&ifVersion=N` | JSON с path, version и deleted: true |
 | GET | `/api/tree?workspace=WS` | files, truncated, nextOffset; параметры prefix, depth, limit (1–500, по умолчанию 100), offset (с 0) |
 
 Дерево возвращает файлы по пути. Для продолжения подставьте nextOffset в offset до null; при изменении дерева начните обход заново. Глубина считается от каталога prefix (без завершающего слеша). Каждая успешная запись или удаление получает одну глобальную ревизию. Версия пути — номер последней изменившей его ревизии.
+
+## История и откат
+
+- `GET /api/history?limit=100&offset=0` — `revisions` от новых к старым (`rev`, `createdAt` в UTC). Администратор также получает глобальный `headRev` (0 для пустой базы), а в каждой записи — `parentRev`, `tokenId`, `authorRole`, `message`. Секреты токенов не возвращаются.
+- `GET /api/revisions/12?limit=100&offset=0` — запись ревизии и список `changes` по workspace и пути. Для каждого изменения: `workspace`, `path`, `kind` (created, modified или deleted), `type`, `size` (последние два — null при удалении).
+- Оба списка сначала учитывают текущие права, затем пагинацию (`limit` от 1 до 500, `truncated`, `nextOffset`). Ревизии без доступных изменений скрыты, их детали возвращают 404.
+- `GET /api/files?workspace=default&path=a.md&rev=12` — состояние файла на ревизию 12, даже если его меняли раньше. Заголовок `X-File-Version` — версия самого пути. Несуществующий или удалённый на тот момент файл — 404. Параметр `rev` допустим только при чтении.
+
+**Откат (только admin).** Посмотрите историю и передайте полученный `headRev` как `expectedHead` в JSON-теле `POST /api/rollback`, без параметров в URL. Например, чтобы при HEAD 17 восстановить `default` на ревизию 12:
+
+```json
+{"targetRev":12,"expectedHead":17,"workspace":"default"}
+```
+
+Без поля `workspace` восстанавливаются **все** пространства. Ревизия 0 — пустой снимок. Сервер одной транзакцией создаёт новую ревизию только для изменившихся путей и отвечает 201 с `{rev, changed}`. История, права и правила сохраняются. Неизвестная ревизия или workspace — 404. Если HEAD успел измениться даже в другом workspace, сервер вернёт 409 OCC_CONFLICT: снова посмотрите историю перед повтором. При совпадении состояний — 409 NO_CHANGES без новой ревизии.
 
 ## Проверки
 
