@@ -12,7 +12,7 @@ const runFields = { session_id:{type:"string"}, code:{type:"string"} };
 const tools = [
   {
     name: "inf8n_start",
-    description: "Open a Code Mode session. Returns session_id, SDK manual, snapshot and preview.",
+    description: "Open a Code Mode session on the user's persistent knowledge base and memory. Call this first when personal or project context may help. Returns session_id, SDK manual, base_rev, workspaces, and top-level file tree — inspect tree and read any root overview or instructions document in the relevant workspace before acting.",
     inputSchema: { type:"object", properties:{}, additionalProperties:false },
   },
   {
