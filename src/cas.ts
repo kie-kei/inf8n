@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { closeSync, createWriteStream, existsSync, fsyncSync, mkdirSync, openSync, renameSync } from "node:fs";
+import { writeFileSync, rmSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
@@ -15,6 +16,23 @@ export function blobDirectory(dataDir: string) {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   syncDirectory(dataDir);
   return dir;
+}
+
+// SDK writes already hold bounded, validated bytes in the trusted worker.
+export function storeBytes(dir: string, bytes: Uint8Array) {
+  const hash = createHash("sha256").update(bytes).digest("hex");
+  const target = join(dir, hash);
+  if (!existsSync(target)) {
+    const temp = join(dir, ".upload-" + randomUUID());
+    try {
+      writeFileSync(temp, bytes, { flag: "wx", mode: 0o600, flush: true });
+      renameSync(temp, target);
+      syncDirectory(dir);
+    } finally {
+      rmSync(temp, { force: true });
+    }
+  }
+  return hash;
 }
 
 // Stream to the same filesystem as the final blob, outside the DB write lock.

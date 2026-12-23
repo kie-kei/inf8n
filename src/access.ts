@@ -2,8 +2,11 @@ import type { DatabaseSync } from "node:sqlite";
 import { digest, transaction } from "./storage.ts";
 import { ApiError, input, object } from "./validation.ts";
 
-export function authenticate(db: DatabaseSync, token: string) {
-  const row = db.prepare("SELECT id, role FROM active_tokens WHERE token_hash = ?").get(digest(token));
+// Numeric IDs originate only in trusted server sessions, never from a guest request.
+export function authenticate(db: DatabaseSync, token: string | number) {
+  const row = typeof token === "number"
+    ? db.prepare("SELECT id, role FROM active_tokens WHERE id = ?").get(token)
+    : db.prepare("SELECT id, role FROM active_tokens WHERE token_hash = ?").get(digest(token));
   if (!row) throw new ApiError(401, "UNAUTHORIZED");
   return { id: Number(row.id), role: String(row.role) };
 }
@@ -19,14 +22,14 @@ export function adminWrite<T>(db: DatabaseSync, token: string, fn: () => T) {
   });
 }
 
-function workspaceAccess(db: DatabaseSync, token: string, workspace: string) {
+function workspaceAccess(db: DatabaseSync, token: string | number, workspace: string) {
   const grant = db.prepare(`
     SELECT t.id AS tokenId, w.id AS workspaceId, t.role, g.access
     FROM active_tokens t
     LEFT JOIN workspaces w ON w.name = ?
     LEFT JOIN workspace_grants g ON g.workspace_id = w.id AND g.token_id = t.id
-    WHERE t.token_hash = ?
-  `).get(workspace, digest(token));
+    WHERE ${typeof token === "number" ? "t.id" : "t.token_hash"} = ?
+  `).get(workspace, typeof token === "number" ? token : digest(token));
   if (!grant) return null;
   const admin = grant.role === "admin";
   return {
@@ -37,7 +40,7 @@ function workspaceAccess(db: DatabaseSync, token: string, workspace: string) {
   };
 }
 
-export function authorize(db: DatabaseSync, token: string, workspace: string, action: "read" | "write") {
+export function authorize(db: DatabaseSync, token: string | number, workspace: string, action: "read" | "write") {
   const access = workspaceAccess(db, token, workspace);
   if (!access) throw new ApiError(401, "UNAUTHORIZED");
   if (!access.workspaceId) throw new ApiError(404, "NOT_FOUND");

@@ -1,0 +1,46 @@
+import { dirname, join } from "node:path";
+import type { DatabaseSync } from "node:sqlite";
+import { storeBytes } from "./cas.ts";
+import { authorize } from "./access.ts";
+import { checkPathPolicy } from "./rules.ts";
+import { checkPathConflicts, latestFile } from "./files.ts";
+import { changes } from "./status.ts";
+import { page } from "./pages.ts";
+import { transaction } from "./storage.ts";
+import { applyRevision, beginRevision } from "./revisions.ts";
+import type { Snapshot } from "./staging.ts";
+import { ApiError, input } from "./validation.ts";
+
+export function commit(db: DatabaseSync, snapshot: Snapshot, tokenId: number, message: unknown,
+                       beforeCommit: () => void) {
+  input(typeof message === "string" && message.trim() && message.isWellFormed() && !message.includes("\0"));
+  if (!snapshot.changes.size) throw new ApiError(409, "NO_CHANGES");
+  return transaction(db, () => {
+    const entries = snapshot.changes.values();
+    for (const entry of entries) {
+      const { workspaceId, admin } = authorize(db, tokenId, entry.workspace, "write");
+      const base = latestFile(db, workspaceId, entry.path, snapshot.baseRev);
+      if (!admin) checkPathPolicy(db, workspaceId, entry.path, base?.hash ? "modify" : "create");
+    }
+    const conflicts = changes(db, snapshot, tokenId).filter(c => c.conflict).map(c => c.versions);
+    if (conflicts.length) {
+      const first = page(conflicts, 50, 0);
+      throw new ApiError(409, "OCC_CONFLICT", { conflicts: first.items, truncated: first.truncated });
+    }
+    const rev = beginRevision(db, tokenId, message);
+    const insert = db.prepare(`
+      INSERT INTO file_revisions(workspace_id,path,version,hash,type,size) VALUES(?,?,?,?,?,?)
+    `);
+    const blobs = join(dirname(db.location()!), "blobs");
+    for (const { workspaceId, path, type, bytes } of snapshot.changes.values()) {
+      const hash = bytes ? storeBytes(blobs, bytes) : null;
+      insert.run(workspaceId, path, rev, hash, type, bytes?.length ?? null);
+    }
+    applyRevision(db, rev);
+    for (const entry of snapshot.changes.values()) {
+      if (entry.bytes) checkPathConflicts(db, entry.workspaceId, entry.path);
+    }
+    beforeCommit();
+    return { rev, changed: snapshot.changes.size };
+  });
+}

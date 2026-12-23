@@ -5,6 +5,7 @@ import { execute } from "./execution.ts";
 import { sourceLimit } from "./protocol.ts";
 import { ApiError, input, object } from "./validation.ts";
 import { headRevision } from "./revisions.ts";
+import { key, type Entry, type Snapshot } from "./staging.ts";
 import { manual } from "./manual.ts";
 
 type Viewer = ReturnType<typeof authenticate>;
@@ -46,11 +47,16 @@ function budget(name: string, fallback: number) {
   return value;
 }
 
+function charge(entry?: Entry) {
+  return entry ? 128 + Buffer.byteLength(entry.workspace) + Buffer.byteLength(entry.path) + (entry.bytes?.length ?? 0) : 0;
+}
+
 export function codeMode(db: DatabaseSync, dataDir: string) {
+  const maxBytes = budget("INF8N_MAX_STAGING_BYTES", 32 * 1024 * 1024);
   const maxSessions = budget("INF8N_MAX_SESSIONS", 256);
   const ttl = 24 * 60 * 60 * 1000;
   let running = 0;
-  const sessions = new Map<string, { tokenId: number; baseRev: number; expires: number; busy: boolean }>();
+  const sessions = new Map<string, { tokenId: number; snapshot: Snapshot; reserved: number; expires: number; busy: boolean }>();
   const active = db.prepare("SELECT 1 FROM active_tokens WHERE id = ?");
   function sweep() {
     const now = Date.now();
@@ -66,7 +72,7 @@ export function codeMode(db: DatabaseSync, dataDir: string) {
     const id = randomUUID();
     const baseRev = headRevision(db);
     const result = preview(db, user, id, baseRev);
-    sessions.set(id, { tokenId: user.id, baseRev, expires: Date.now() + ttl, busy: false });
+    sessions.set(id, { tokenId: user.id, snapshot: { baseRev, changes: new Map() }, reserved: 0, expires: Date.now() + ttl, busy: false });
     return result;
   }
 
@@ -81,11 +87,47 @@ export function codeMode(db: DatabaseSync, dataDir: string) {
     }
     if (session.busy) throw new ApiError(409, "SESSION_BUSY");
     if (running >= 2) throw new ApiError(503, "SERVER_BUSY");
+    let checkpointBytes = session.reserved;
+    let bytes = checkpointBytes;
     session.busy = true;
     running++;
+    const snapshot = { ...session.snapshot, changes: new Map(session.snapshot.changes) };
     try {
-      return await execute(dataDir, code, signal, { database: db.location(), tokenId: user.id });
+      const result = await execute(dataDir, code, signal, { database: db.location(), tokenId: user.id, snapshot },
+        update => {
+          if ("entry" in update || "removed" in update) {
+            const id = "entry" in update ? key(update.entry) : update.removed;
+            bytes -= charge(snapshot.changes.get(id));
+            if ("entry" in update) {
+              bytes += charge(update.entry);
+              snapshot.changes.set(id, update.entry);
+            } else snapshot.changes.delete(id);
+          } else {
+            bytes = 0;
+            snapshot.changes.clear();
+            if ("committed" in update) {
+              checkpointBytes = 0;
+              snapshot.baseRev = update.committed;
+              session.snapshot = { baseRev: update.committed, changes: new Map() };
+            } else snapshot.baseRev = update.reset;
+          }
+          // Keep the old reservation until this run can no longer roll back to it.
+          session.reserved = Math.max(bytes, checkpointBytes);
+          let total = 0;
+          for (const other of sessions.values()) total += other.reserved;
+          if (total > maxBytes) throw new ApiError(413, "STAGING_LIMIT");
+        });
+      checkpointBytes = bytes;
+      session.snapshot = snapshot;
+      return result;
+    } catch (error) {
+      if (error instanceof ApiError && error.message === "OCC_CONFLICT" && error.details?.conflicts) {
+        checkpointBytes = bytes;
+        session.snapshot = snapshot;
+      }
+      throw error;
     } finally {
+      session.reserved = checkpointBytes;
       running--;
       session.busy = false;
       session.expires = Date.now() + ttl;

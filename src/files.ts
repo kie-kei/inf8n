@@ -11,18 +11,19 @@ function descendantBounds(path: string) {
   return [path + "/", path + "0"] as const;
 }
 
-function checkPathConflicts(db: DatabaseSync, workspaceId: number, path: string) {
-  const parent = db.prepare("SELECT 1 FROM current_files WHERE workspace_id = ? AND path = ?");
+export function checkPathConflicts(db: DatabaseSync, workspaceId: number, path: string,
+                                   table: "current_files" | "visible_files" = "current_files") {
+  const parent = db.prepare(`SELECT 1 FROM ${table} WHERE workspace_id = ? AND path = ?`);
   for (let i = path.indexOf("/"); i !== -1; i = path.indexOf("/", i + 1)) {
     if (parent.get(workspaceId, path.slice(0, i))) throw new ApiError(409, "PATH_CONFLICT");
   }
   const child = db.prepare(`
-    SELECT 1 FROM current_files WHERE workspace_id = ? AND path >= ? AND path < ? LIMIT 1
+    SELECT 1 FROM ${table} WHERE workspace_id = ? AND path >= ? AND path < ? LIMIT 1
   `).get(workspaceId, ...descendantBounds(path));
   if (child) throw new ApiError(409, "PATH_CONFLICT");
 }
 
-function latestFile(db: DatabaseSync, workspaceId: number, path: string, rev = Number.MAX_SAFE_INTEGER) {
+export function latestFile(db: DatabaseSync, workspaceId: number, path: string, rev = Number.MAX_SAFE_INTEGER) {
   // Select before checking hash: a tombstone must mask earlier versions.
   return db.prepare(`
     SELECT version, hash, type, size FROM file_revisions
@@ -68,7 +69,7 @@ export function tree(db: DatabaseSync, workspaceId: number, options: TreeOptions
   return { files, truncated, nextOffset: truncated ? offset + files.length : null };
 }
 
-function fileType(path: string, text: boolean, contentType?: string) {
+export function fileType(path: string, text: boolean, contentType?: string) {
   const mime = contentType?.split(";", 1)[0]?.trim().toLowerCase();
   if (mime) {
     if (!mime.startsWith("text/") && mime !== "application/json") return "binary";

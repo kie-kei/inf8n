@@ -4,6 +4,7 @@ import { spawn } from "node:child_process";
 import { realpathSync, statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { frame, headerSize, kind, outputLimit, rpcLimit, timeoutMs } from "./protocol.ts";
+import type { Entry, Snapshot } from "./staging.ts";
 import { ApiError } from "./validation.ts";
 
 const runner = fileURLToPath(new URL("./runner.ts", import.meta.url));
@@ -28,20 +29,26 @@ function launch(dataDir: string) {
   throw new ApiError(503, "RUNNER_UNAVAILABLE");
 }
 
+export type Update = { entry: Entry } | { removed: string } | { committed: number } | { reset: number };
+
 interface RpcOwner {
   database: string | null;
   tokenId: number;
+  snapshot: Snapshot;
 }
 
-export async function execute(dataDir: string, code: string, signal: AbortSignal, owner: RpcOwner) {
+export async function execute(dataDir: string, code: string, signal: AbortSignal, owner: RpcOwner, stage: (change: Update) => void) {
   const deadline = performance.now() + timeoutMs;
   const child = launch(dataDir);
   const pending = new AbortController();
+  // 0: running, 1: past the commit point, -1: cancelled. If SQLite is
+  // committing, wait for the worker's checkpoint before ending this run.
+  const gate = new Int32Array(new SharedArrayBuffer(4));
   let worker: Worker | undefined;
   let failure: ApiError | undefined;
   function stop(error: ApiError) {
     failure ??= error;
-    pending.abort();
+    if (Atomics.compareExchange(gate, 0, 0, -1) !== 1) pending.abort();
     child.kill("SIGKILL");
   }
   const cancel = () => stop(new ApiError(499, "CANCELLED"));
@@ -79,16 +86,21 @@ export async function execute(dataDir: string, code: string, signal: AbortSignal
         payload = undefined;
         if (header[0] === kind.request) {
           if (!worker) {
-            worker = new Worker(new URL("./sdk-worker.ts", import.meta.url), { workerData: owner });
+            worker = new Worker(new URL("./sdk-worker.ts", import.meta.url), { workerData: { ...owner, gate, deadline } });
             worker.on("error", () => stop(new ApiError(503, "SDK_UNAVAILABLE")));
             worker.on("exit", () => stop(new ApiError(503, "SDK_UNAVAILABLE")));
           }
           // Synchronous in the guest, but never block the timer or HTTP on SQLite.
           worker.postMessage(text);
           const [response] = await once(worker, "message", { signal: pending.signal });
+          if (response.committed) stage({ committed: response.committed });
+          Atomics.compareExchange(gate, 0, 1, 0);
           if (failure) throw failure;
           if (performance.now() >= deadline) throw new ApiError(408, "TIMEOUT");
-          if (response.error) throw new ApiError(response.status, response.error);
+          if (response.error) throw new ApiError(response.status, response.error, response.details);
+          if (response.reset !== undefined) stage({ reset: response.reset });
+          if (response.removed) stage({ removed: response.removed });
+          if (response.entry) stage({ entry: response.entry });
           if (Buffer.byteLength(response.reply) > rpcLimit) throw new ApiError(413, "RPC_LIMIT");
           child.stdin.write(frame(kind.reply, response.reply));
           continue;

@@ -1,0 +1,120 @@
+import type { DatabaseSync } from "node:sqlite";
+import { readFileSync } from "node:fs";
+import { isUtf8 } from "node:buffer";
+import { dirname, join } from "node:path";
+import { authorize } from "./access.ts";
+import { checkPathConflicts, latestFile, fileType } from "./files.ts";
+import { checkPathPolicy } from "./rules.ts";
+import { ApiError, filePath, input } from "./validation.ts";
+import { rpcLimit } from "./protocol.ts";
+
+export interface Entry {
+  workspace: string;
+  workspaceId: number;
+  path: string;
+  type: string | null;
+  bytes: Uint8Array | null;
+}
+export interface Snapshot {
+  baseRev: number;
+  changes: Map<string, Entry>;
+}
+
+export function key(entry: Pick<Entry, "workspaceId" | "path">) {
+  return entry.workspaceId + ":" + entry.path;
+}
+
+// A per-run temporary index supports path constraints and indexed navigation
+// without copying the entire committed tree or storing file bodies in SQLite.
+export function resetOverlay(db: DatabaseSync, snapshot: Snapshot) {
+  db.exec(`
+    CREATE TEMP TABLE IF NOT EXISTS staged (
+      workspace_id INTEGER, path TEXT, type TEXT, size INTEGER,
+      PRIMARY KEY(workspace_id, path)
+    ) WITHOUT ROWID;
+    DELETE FROM staged;
+    DROP VIEW IF EXISTS temp.visible_files;
+    CREATE TEMP VIEW visible_files AS
+      SELECT workspace_id, path, type, size, NULL AS version FROM staged WHERE type IS NOT NULL
+      UNION ALL
+      SELECT f.workspace_id, f.path, f.type, f.size, f.version FROM file_revisions f
+      WHERE f.hash IS NOT NULL AND f.version <= ${snapshot.baseRev}
+        AND NOT EXISTS (SELECT 1 FROM staged s WHERE s.workspace_id=f.workspace_id AND s.path=f.path)
+        AND NOT EXISTS (SELECT 1 FROM file_revisions n WHERE n.workspace_id=f.workspace_id AND n.path=f.path
+          AND n.version>f.version AND n.version<=${snapshot.baseRev});
+  `);
+  for (const entry of snapshot.changes.values()) indexEntry(db, entry);
+}
+
+function indexEntry(db: DatabaseSync, entry: Entry) {
+  db.prepare("INSERT OR REPLACE INTO staged VALUES (?,?,?,?)")
+    .run(entry.workspaceId, entry.path, entry.type, entry.bytes?.length ?? null);
+}
+
+export function content(db: DatabaseSync, snapshot: Snapshot, workspaceId: number, path: string) {
+  const staged = snapshot.changes.get(key({ workspaceId, path }));
+  if (staged) {
+    if (!staged.bytes) throw new ApiError(404, "NOT_FOUND");
+    return { type: staged.type, bytes: Buffer.from(staged.bytes) };
+  }
+  const row = latestFile(db, workspaceId, path, snapshot.baseRev);
+  if (!row?.hash) throw new ApiError(404, "NOT_FOUND");
+  if (Number(row.size) > rpcLimit) throw new ApiError(413, "RPC_LIMIT");
+  return { type: String(row.type), bytes: readFileSync(join(dirname(db.location()!), "blobs", String(row.hash))) };
+}
+
+export function editFile(db: DatabaseSync, snapshot: Snapshot, tokenId: number, method: string, args: unknown[]) {
+  const [workspace, name, value, mime] = args;
+  input(typeof workspace === "string" && typeof name === "string");
+  const path = filePath(name);
+  const reading = method === "read" || method === "readBase64";
+  const { workspaceId, admin } = authorize(db, tokenId, workspace, reading ? "read" : "write");
+  if (reading) {
+    input(args.length === 2);
+    const file = content(db, snapshot, workspaceId, path);
+    if (method === "readBase64") return { result: file.bytes.toString("base64") };
+    if (file.type === "binary") throw new ApiError(400, "NOT_TEXT");
+    return { result: file.bytes.toString() };
+  }
+
+  const id = key({workspaceId, path});
+  const base = latestFile(db, workspaceId, path, snapshot.baseRev);
+  const creating = !base?.hash && !snapshot.changes.has(id) && (method === "write" || method === "writeBase64");
+  if (!admin) checkPathPolicy(db, workspaceId, path, creating ? "create" : "modify");
+  const entry: Entry = { workspaceId, workspace, path, bytes: null, type: null };
+  if (method === "delete") {
+    input(args.length === 2);
+    const exists = snapshot.changes.has(id) ? snapshot.changes.get(id)?.bytes : base?.hash;
+    if (!exists) throw new ApiError(404, "NOT_FOUND");
+    if (!base?.hash) {
+      db.prepare("DELETE FROM staged WHERE workspace_id=? AND path=?").run(workspaceId,path);
+      snapshot.changes.delete(id);
+      return { removed: id, result: { path, deleted: true } };
+    }
+  } else {
+    input(typeof value === "string");
+    if (method === "writeBase64") {
+      input(args.length <= 4 && (mime === undefined || typeof mime === "string"));
+      const bytes = Buffer.from(value, "base64");
+      if (bytes.toString("base64") !== value) throw new ApiError(400, "INVALID_BASE64");
+      entry.type = fileType(path, isUtf8(bytes) && !bytes.includes(0), mime);
+      entry.bytes = bytes;
+    } else {
+      input(args.length === 3 && (method === "write" || method === "append"));
+      if (!value.isWellFormed() || value.includes("\0")) throw new ApiError(400, "INVALID_TEXT");
+      if (method === "append") {
+        const previous = content(db, snapshot, workspaceId, path);
+        if (previous.type === "binary") throw new ApiError(400, "NOT_TEXT");
+        entry.type = previous.type;
+        entry.bytes = Buffer.concat([previous.bytes, Buffer.from(value)]);
+      } else {
+        entry.type = fileType(path, true);
+        entry.bytes = Buffer.from(value);
+      }
+    }
+  }
+  if (entry.bytes) checkPathConflicts(db, workspaceId, path, "visible_files");
+  indexEntry(db, entry);
+  snapshot.changes.set(id, entry);
+  return { entry, result: { path, type: entry.type, size: entry.bytes?.length ?? null } };
+}

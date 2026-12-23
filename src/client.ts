@@ -40,7 +40,8 @@ async function request(
   const response = await fetch(url, { ...options, headers, redirect: "error" });
   if (!response.ok) {
     const details = await response.json().catch(() => null);
-    throw new Error(`HTTP ${response.status} ${details?.error ?? response.statusText}`);
+    const report = details?.conflicts ? " " + JSON.stringify(details) : "";
+    throw new Error(`HTTP ${response.status} ${details?.error ?? response.statusText}${report}`);
   }
   return response;
 }

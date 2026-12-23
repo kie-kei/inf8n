@@ -175,7 +175,7 @@ export function createApi(db: DatabaseSync, dataDir: string) {
       if (res.headersSent || res.destroyed) return res.destroy();
       if (!(error instanceof ApiError)) return json(res, 500, { error: "INTERNAL_ERROR" });
       if (error.status === 401) res.setHeader("WWW-Authenticate", "Bearer");
-      json(res, error.status, { error: error.message });
+      json(res, error.status, { error: error.message, ...error.details });
     });
   });
   server.once("close", () => {
