@@ -12,15 +12,18 @@
   "scripts": {
     "inf8n": "node src/cli.ts",
     "test": "node --test test/*.test.ts",
+    "test:browser": "node --test test/browser/*.test.ts",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
     "@modelcontextprotocol/sdk": "1.32.3",
     "@types/node": "^24.19.5",
+    "playwright": "1.66.1",
     "typescript": "^5.9.3"
   },
   "dependencies": {
     "@jitl/quickjs-wasmfile-release-sync": "0.32.0",
+    "marked": "18.4.4",
     "quickjs-emscripten-core": "0.32.0"
   }
 }

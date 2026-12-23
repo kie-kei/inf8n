@@ -8,6 +8,8 @@ import { changeFile, readFile, tree } from "./files.ts";
 import { authenticate, authorize, createWorkspace, listWorkspaces } from "./access.ts";
 import { history, revisionDetails, rollback } from "./history.ts";
 import { readJson } from "./body.ts";
+import { renderFile } from "./render.ts";
+import { showUI } from "./ui.ts";
 import { mcp } from "./mcp.ts";
 import { sourceLimit } from "./protocol.ts";
 import { searchService } from "./rest-search.ts";
@@ -66,10 +68,12 @@ export function createApi(db: DatabaseSync, dataDir: string) {
   const searches = searchService(db.location());
   async function handle(req: IncomingMessage, res: ServerResponse) {
     const [route, ...query] = (req.url ?? "").split("?");
+    if (req.method === "GET" && route === "/") return showUI(res);
     if (req.method === "GET" && route === "/health") return json(res, 200, { status: "ok" });
     const token = /^Bearer +(\S+)$/i.exec(req.headers.authorization ?? "")?.[1];
     if (!token) throw new ApiError(401, "UNAUTHORIZED");
     const user = authenticate(db, token);
+    if (req.method === "GET" && route === "/api/me") return json(res,200,user);
     if (route === "/mcp") {
       const result = await mcp(req, res, async (method, args) => {
         const owner = authenticate(db, token);
@@ -147,7 +151,7 @@ export function createApi(db: DatabaseSync, dataDir: string) {
       }
       throw new ApiError(405, "METHOD_NOT_ALLOWED");
     }
-    if (route !== "/api/files" && route !== "/api/tree") throw new ApiError(404, "NOT_FOUND");
+    if (route !== "/api/files" && route !== "/api/tree" && route !== "/api/preview") throw new ApiError(404, "NOT_FOUND");
 
     const { workspaceId } = authorize(db, token, workspace, req.method === "GET" ? "read" : "write");
     if (route === "/api/tree") {
@@ -162,8 +166,13 @@ export function createApi(db: DatabaseSync, dataDir: string) {
       return json(res, 200, result);
     }
     const path = filePath(params.get("path"));
+    if (route === "/api/preview" && req.method !== "GET") throw new ApiError(405,"METHOD_NOT_ALLOWED");
     if (req.method === "GET") {
       const file = readFile(db, workspaceId, path, integer(params, "rev", 0));
+      if (route === "/api/preview") {
+        if (file.type !== "markdown") throw new ApiError(415,"NOT_MARKDOWN");
+        return json(res,200,{html:await renderFile(join(blobs,file.hash),true)});
+      }
       res.setHeader("Content-Type", "application/octet-stream");
       res.setHeader("Content-Length", file.size);
       res.setHeader("X-File-Version", file.version);
