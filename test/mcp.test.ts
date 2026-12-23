@@ -30,6 +30,9 @@ test("MCP negotiates JSON, validates origin, bearer and version, accepts notific
   assert.deepEqual(body.result.capabilities,{tools:{}});
   assert.equal(body.id,1);
   const note = {jsonrpc:"2.0",method:"notifications/initialized"};
+  assert.equal((await post(note,{accept:"Application/JSON, Text/Event-Stream"})).status,202);
+  assert.equal((await post(note,{accept:"application/json;q=0, text/event-stream"})).status,406);
+  assert.equal((await post({...note,params:42})).status,400);
   const accepted = await post(note,{"mcp-protocol-version":version});
   assert.equal(accepted.status,202);
   assert.equal(await accepted.text(),"");
@@ -50,7 +53,7 @@ test("official MCP client discovers exactly two tools and commits and reads thro
   };
   const client = await connect(agent);
   const { tools } = await client.listTools();
-  assert.deepEqual(tools.map(tool => tool.name),["inf8n_start","inf8n_run"]);
+  assert.deepEqual(tools.map(tool => tool.name).sort(),["inf8n_run","inf8n_start"]);
   async function call(name: string,args: Record<string,unknown>,isError = false) {
     const response = await client.callTool({name,arguments:args});
     assert.equal(!!response.isError,isError,JSON.stringify(response));
@@ -70,5 +73,5 @@ test("official MCP client discovers exactly two tools and commits and reads thro
   assert.equal((await run(owner.session_id,"return 1",true)).error,"SESSION_EXPIRED");
   const rest = await start(agent);
   assert.equal((await run(rest.session_id,'return sdk.read("default","a.md")')).result,"shared");
-  await assert.rejects(client.callTool({name:"other",arguments:{}}),/Unknown tool/);
+  await assert.rejects(client.callTool({name:"other",arguments:{}}),{code:-32602});
 });
