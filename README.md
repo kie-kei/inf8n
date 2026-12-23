@@ -235,7 +235,7 @@ npx playwright install --only-shell chromium
 npm run test:browser
 ```
 
-На Linux полный набор запускайте в стандартном контейнере с Node 24 (после npm ci, для этих зависимостей не нужна нативная сборка):
+На Linux набор API и CLI (без браузера) запускайте в стандартном контейнере с Node 24 (после npm ci, для этих зависимостей не нужна нативная сборка):
 
 ```sh
 docker run --rm --memory=768m -w /app \

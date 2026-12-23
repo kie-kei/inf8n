@@ -25,7 +25,7 @@ test("token login, workspace switch, nested files, scope and logout", async t =>
   await page.getByRole("button",{name:"doc.txt"}).click();
   await page.getByText("private text",{exact:true}).waitFor();
   assert.ok(!page.url().includes(admin));
-  assert.ok(!await page.evaluate(() => JSON.stringify([localStorage,sessionStorage]).includes("inf8n_")));
+  assert.ok(!await page.evaluate(value => JSON.stringify([localStorage,sessionStorage]).includes(value),admin));
   await page.getByRole("button",{name:"Выйти"}).click();
   await page.getByLabel("Токен доступа").waitFor();
   assert.doesNotMatch(await page.locator("body").innerText(),/private text/);
@@ -124,4 +124,26 @@ test("history details, stale HEAD rejection and confirmed workspace rollback ref
   await page.getByRole("heading",{name:"Orange"}).waitFor();
   assert.equal((await api("files?workspace=default&path=next")).status,404);
   assert.equal((await (await api("history")).json()).headRev,4);
+});
+
+test("same bytes as plain text then Markdown, historical preview and rollback to empty", async t => {
+  const {start,api,url,admin} = await sdkServer(t);
+  await (await start()).run(`
+    sdk.write("default","a.md","# Title"); sdk.commit("Initial");
+    sdk.writeBase64("default","a.md","IyBUaXRsZQ==","text/plain"); sdk.commit("Plain")
+  `);
+  const preview = "preview?workspace=default&path=a.md";
+  assert.equal((await api(preview)).status,415);
+  assert.match((await (await api(preview+"&rev=1")).json()).html,/<h1>Title<\/h1>/);
+  await api("rollback","POST",{targetRev:1,expectedHead:2});
+  assert.equal((await api(preview)).status,200);
+  assert.equal((await api(preview+"&rev=2")).status,415);
+  const page = await browserPage(t);
+  await login(page,url,admin);
+  await page.getByRole("button",{name:"История"}).click();
+  await page.getByRole("button",{name:/Пустой снимок/}).click();
+  page.once("dialog", dialog=>dialog.accept());
+  await page.getByRole("button",{name:"Откатить всё"}).click();
+  await page.getByText("Пока нет файлов").waitFor();
+  assert.equal((await api(preview)).status,404);
 });
