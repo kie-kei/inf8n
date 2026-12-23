@@ -1,9 +1,8 @@
 import type { DatabaseSync } from "node:sqlite";
 import { authorize } from "./access.ts";
-import { latestFile } from "./files.ts";
 import { fileLines } from "./lines.ts";
 import { rpcLimit } from "./protocol.ts";
-import { key, type Snapshot } from "./staging.ts";
+import { visibleFile, type Snapshot } from "./staging.ts";
 import { ApiError, filePath, input } from "./validation.ts";
 
 interface Heading {
@@ -18,13 +17,14 @@ interface Heading {
 // UTF-8 bytes, including CRLF and the newline immediately before a sibling.
 function outline(lines: Iterable<string>) {
   const headings: Heading[] = [];
-  const stack: Heading[] = [];
+  const stack: {heading: Heading; start: number}[] = [];
+  let previous: { title: string; start: number; line: number } | undefined;
   let line = 0, offset = 0, budget = rpcLimit;
   let fence: RegExp | undefined;
   function close(level: number, end: number) {
-    while (stack.length && stack.at(-1)!.level >= level) {
+    while (stack.length && stack.at(-1)!.heading.level >= level) {
       const current = stack.pop()!;
-      current.size = end - current.size;
+      current.heading.size = end - current.start;
     }
   }
   for (const raw of lines) {
@@ -32,6 +32,8 @@ function outline(lines: Iterable<string>) {
     const start = offset;
     offset += Buffer.byteLength(raw) + 1;
     const text = raw.replace(/\r$/, "");
+    const candidate = previous;
+    previous = undefined;
     if (fence) {
       if (fence.test(text)) fence = undefined;
       continue;
@@ -42,21 +44,41 @@ function outline(lines: Iterable<string>) {
       continue;
     }
     const heading = /^ {0,3}(#{1,6})(?=[ \t]|$)(.*)$/.exec(text);
-    if (!heading) continue;
-    const level = heading[1]!.length;
-    const title = heading[2]!.replace(/[ \t]+#+[ \t]*$/, "").trim();
+    const underline = /^ {0,3}(=+|-+)[ \t]*$/.exec(text);
+    if (!heading && !(underline && candidate)) {
+      if (text.trim() && !/^(?: {4}|\t)/.test(text) && !underline) {
+        previous = { title:text.trim(), start, line };
+      }
+      continue;
+    }
+    const level = heading ? heading[1]!.length : underline![1]![0] === "=" ? 1 : 2;
+    const {title, start: startOffset, line: id} = heading
+      ? { title: heading[2]!.replace(/[ \t]+#+[ \t]*$/, "").trim(), start, line } : candidate!;
     budget -= 96 + Buffer.byteLength(JSON.stringify(title));
     if (budget < 0) throw new ApiError(413,"RPC_LIMIT");
-    close(level, start);
-    const item = { id:line, line, level, title, size:start };
+    close(level, startOffset);
+    const item = { id, line:id, level, title, size:0 };
     headings.push(item);
-    stack.push(item);
+    stack.push({heading:item,start:startOffset});
   }
   close(1, offset - 1);
   return headings;
 }
 
-function number(value: unknown): value is number {
+function range(lines: Iterable<string>, from: number, to = Infinity) {
+  let line = 0, remaining = rpcLimit;
+  const selected = [];
+  for (const text of lines) {
+    if (++line < from) continue;
+    remaining -= Buffer.byteLength(text) + 1;
+    if (remaining < 0) throw new ApiError(413,"RPC_LIMIT");
+    selected.push(text);
+    if (line === to) break;
+  }
+  return selected.join("\n");
+}
+
+function isPositiveSafeInteger(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 1;
 }
 
@@ -65,27 +87,16 @@ export function navigate(db: DatabaseSync, snapshot: Snapshot, tokenId: number, 
   input(typeof workspace === "string" && typeof name === "string");
   const {workspaceId} = authorize(db,tokenId,workspace,"read");
   const path = filePath(name);
-  const staged = snapshot.changes.get(key({workspaceId,path}));
-  const base = staged ? undefined : latestFile(db,workspaceId,path,snapshot.baseRev);
-  const source = staged?.bytes ?? (base?.hash ? String(base.hash) : null);
-  if (!source) throw new ApiError(404,"NOT_FOUND");
-  const type = staged?.type ?? base?.type;
+  const file = visibleFile(db,snapshot,workspaceId,path);
+  if (!file) throw new ApiError(404,"NOT_FOUND");
+  const {type,source} = file;
   if (method === "readLines") {
-    input(args.length === 4 && number(from) && number(to) && to >= from);
+    input(args.length === 4 && isPositiveSafeInteger(from) && isPositiveSafeInteger(to) && to >= from);
     if (type === "binary") throw new ApiError(400,"NOT_TEXT");
-    let line = 0, remaining = rpcLimit;
-    const selected = [];
-    for (const text of fileLines(db,source)) {
-      if (++line < from) continue;
-      remaining -= Buffer.byteLength(text) + 1;
-      if (remaining < 0) throw new ApiError(413,"RPC_LIMIT");
-      selected.push(text);
-      if (line === to) break;
-    }
-    return selected.join("\n");
+    return range(fileLines(db,source),from,to);
   }
   if (type !== "markdown") throw new ApiError(400,"NOT_MARKDOWN");
-  input(method === "outline" ? args.length === 2 : args.length === 3 && number(from));
+  input(method === "outline" ? args.length === 2 : args.length === 3 && isPositiveSafeInteger(from));
   const headings = outline(fileLines(db,source));
   if (method === "outline") return headings;
   const index = headings.findIndex(h => h.id === from);
@@ -93,12 +104,5 @@ export function navigate(db: DatabaseSync, snapshot: Snapshot, tokenId: number, 
   if (!heading) throw new ApiError(404,"NOT_FOUND");
   if (heading.size > rpcLimit) throw new ApiError(413,"RPC_LIMIT");
   const end = headings.slice(index+1).find(h => h.level <= heading.level)?.line;
-  const selected = [];
-  let line = 0;
-  for (const text of fileLines(db,source)) {
-    if (++line < heading.line) continue;
-    if (line === end) break;
-    selected.push(text);
-  }
-  return selected.join("\n") + (end ? "\n" : "");
+  return range(fileLines(db,source),heading.line,end ? end - 1 : Infinity) + (end ? "\n" : "");
 }

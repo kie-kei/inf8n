@@ -5,7 +5,7 @@ import { parentPort, workerData } from "node:worker_threads";
 import { headRevision } from "./revisions.ts";
 import { diff, status } from "./status.ts";
 import { commit } from "./commit.ts";
-import { editFile, resetOverlay } from "./staging.ts";
+import { editFile, needsOverlay, resetOverlay } from "./staging.ts";
 import { search } from "./search.ts";
 import { tree } from "./files.ts";
 import { authenticate, authorize, listWorkspaces } from "./access.ts";
@@ -42,16 +42,19 @@ port.on("message", (text: string) => {
   }
 });
 
+function readView<T>(fn: () => T) {
+  db.exec("BEGIN");
+  try { return fn(); }
+  finally { db.exec("ROLLBACK"); }
+}
+
 function dispatch(user: ReturnType<typeof authenticate>, method: string, args: unknown[]) {
   if (["outline","readSection","readLines"].includes(method)) {
     return { result: navigate(db,snapshot,user.id,method,args) };
   }
   if (method === "search") {
     input(args.length <= 2);
-    db.exec("BEGIN");
-    try {
-      return { result: search(db, user, args[0], args[1], snapshot) };
-    } finally { db.exec("ROLLBACK"); }
+    return readView(() => ({ result: search(db,user,args[0],args[1],snapshot) }));
   }
   if (method === "tree" || method === "ls") {
     const [workspace, prefix, requestedDepth, opts] = args;
@@ -60,14 +63,13 @@ function dispatch(user: ReturnType<typeof authenticate>, method: string, args: u
     const depth = requestedDepth ?? (method === "ls" ? 1 : undefined);
     input(depth === undefined || (typeof depth === "number" && Number.isSafeInteger(depth) && depth > 0));
     const { workspaceId } = authorize(db, user.id, workspace, "read");
-    db.exec("BEGIN");
-    try {
-      const overlay = snapshot.changes.size > 0 || snapshot.baseRev !== headRevision(db);
+    return readView(() => {
+      const overlay = needsOverlay(db,snapshot);
       const { files: items, ...rest } = tree(db, workspaceId, {
         ...options(opts), prefix: prefix ? filePath(prefix) : "", depth,
       }, overlay);
       return { result: { items, ...rest } };
-    } finally { db.exec("ROLLBACK"); }
+    });
   }
   if (method === "discard" || method === "refresh") {
     input(!args.length);
@@ -84,10 +86,7 @@ function dispatch(user: ReturnType<typeof authenticate>, method: string, args: u
   }
   if (method === "status" || method === "diff") {
     input(args.length <= 1);
-    db.exec("BEGIN");
-    try {
-      return { result: status(db, snapshot, user.id, args[0]) };
-    } finally { db.exec("ROLLBACK"); }
+    return readView(() => ({ result: status(db,snapshot,user.id,args[0]) }));
   }
   if (method === "commit") {
     input(args.length === 1);

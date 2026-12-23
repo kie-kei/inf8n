@@ -10,7 +10,7 @@ import { history, revisionDetails, rollback } from "./history.ts";
 import { readJson } from "./body.ts";
 import { mcp } from "./mcp.ts";
 import { sourceLimit } from "./protocol.ts";
-import { search } from "./search.ts";
+import { searchService } from "./rest-search.ts";
 import { codeMode } from "./sessions.ts";
 import { listRules, replaceRules } from "./rules.ts";
 import { createToken, listTokens, revokeToken } from "./tokens.ts";
@@ -63,6 +63,7 @@ function json(res: ServerResponse, status: number, value: unknown) {
 export function createApi(db: DatabaseSync, dataDir: string) {
   const blobs = blobDirectory(dataDir);
   const sessions = codeMode(db, dataDir);
+  const searches = searchService(db.location());
   async function handle(req: IncomingMessage, res: ServerResponse) {
     const [route, ...query] = (req.url ?? "").split("?");
     if (req.method === "GET" && route === "/health") return json(res, 200, { status: "ok" });
@@ -109,8 +110,9 @@ export function createApi(db: DatabaseSync, dataDir: string) {
     }
     if (req.method === "GET" && route === "/api/search") {
       const [limit,offset] = pagination(params);
-      const {items:results,...rest} = search(db,user,params.get("q"),{
-        limit,offset,workspace:params.get("workspace") ?? undefined,prefix:params.get("prefix") ?? undefined,
+      const {items:results,...rest} = await searches.lookup({
+        tokenId: user.id, query: params.get("q"),
+        options: { limit,offset,workspace:params.get("workspace") ?? undefined,prefix:params.get("prefix") ?? undefined },
       });
       return json(res,200,{results,...rest});
     }
@@ -194,6 +196,7 @@ export function createApi(db: DatabaseSync, dataDir: string) {
     });
   });
   server.once("close", () => {
+    searches.close();
     sessions.close();
     db.close();
   });

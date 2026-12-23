@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
+import { headRevision } from "./revisions.ts";
 import { isUtf8 } from "node:buffer";
 import { blobsFor } from "./cas.ts";
 import { join } from "node:path";
@@ -50,6 +51,17 @@ export function resetOverlay(db: DatabaseSync, snapshot: Snapshot) {
 function indexEntry(db: DatabaseSync, entry: Entry) {
   db.prepare("INSERT OR REPLACE INTO staged VALUES (?,?,?,?)")
     .run(entry.workspaceId, entry.path, entry.type, entry.bytes?.length ?? null);
+}
+
+export function needsOverlay(db: DatabaseSync, snapshot: Snapshot) {
+  return snapshot.changes.size > 0 || snapshot.baseRev !== headRevision(db);
+}
+
+export function visibleFile(db: DatabaseSync, snapshot: Snapshot, workspaceId: number, path: string) {
+  const staged = snapshot.changes.get(key({workspaceId,path}));
+  if (staged) return staged.bytes ? { type: staged.type, source: staged.bytes } : null;
+  const file = latestFile(db,workspaceId,path,snapshot.baseRev);
+  return file?.hash ? { type: String(file.type), source: String(file.hash) } : null;
 }
 
 export function content(db: DatabaseSync, snapshot: Snapshot, workspaceId: number, path: string,

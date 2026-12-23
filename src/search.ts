@@ -2,9 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { blobsFor } from "./cas.ts";
-import { latestFile } from "./files.ts";
-import { key, type Snapshot } from "./staging.ts";
-import { headRevision } from "./revisions.ts";
+import { visibleFile, needsOverlay, type Snapshot } from "./staging.ts";
 import { authorize, type authenticate } from "./access.ts";
 import { options, page } from "./pages.ts";
 import { filePath, input } from "./validation.ts";
@@ -38,15 +36,11 @@ function indexDelta(db: DatabaseSync, snapshot: Snapshot, scope: Record<string, 
   const insert = db.prepare("INSERT INTO delta_fts(rowid,body) VALUES(?,?)");
   for (const row of db.prepare("SELECT id,workspace_id,path FROM shadow").iterate()) {
     const workspaceId = Number(row.workspace_id), path = String(row.path);
-    const staged = snapshot.changes.get(key({workspaceId,path}));
-    if (staged) {
-      if (staged.bytes && staged.type !== "binary") insert.run(row.id!, Buffer.from(staged.bytes).toString());
-    } else {
-      const file = latestFile(db,workspaceId,path,snapshot.baseRev);
-      if (file?.hash && file.type !== "binary") {
-        insert.run(row.id!,readFileSync(join(blobsFor(db),String(file.hash)),"utf8"));
-      }
-    }
+    const file = visibleFile(db,snapshot,workspaceId,path);
+    if (!file || file.type === "binary") continue;
+    const body = typeof file.source === "string" ? readFileSync(join(blobsFor(db),file.source),"utf8")
+      : Buffer.from(file.source).toString();
+    insert.run(row.id!,body);
   }
 }
 
@@ -78,7 +72,7 @@ export function search(db: DatabaseSync, user: ReturnType<typeof authenticate>, 
   const workspaceId = workspace === undefined ? null : authorize(db,user.id,workspace,"read").workspaceId;
   const dir = prefix ? filePath(prefix) + "/" : "";
   const scope = { $ws:workspaceId, $dir:dir, $admin:Number(user.role==="admin"), $token:user.id };
-  const delta = !!snapshot && (snapshot.baseRev !== headRevision(db) || snapshot.changes.size > 0);
+  const delta = !!snapshot && needsOverlay(db,snapshot);
   if (delta) indexDelta(db, snapshot, scope);
   const rows = db.prepare(`
     ${matches("files_fts",delta)}

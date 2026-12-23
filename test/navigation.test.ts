@@ -16,7 +16,7 @@ test("tree and ls paginate a snapshot plus staging, scoped by directory and dept
     sdk.delete("default","x/b");
     sdk.write("default","x/added","3");
     return [sdk.tree("default","x",null,{limit:2}),sdk.tree("default","x",null,{limit:2,offset:2}),
-            sdk.ls("default","x"),sdk.ls("default","x",2)];
+            sdk.ls("default","x"),sdk.ls("default","x",2),sdk.tree("default","x",1)];
   `);
   const names = (p:{items:{path:string}[]}) => p.items.map(i=>i.path);
   assert.deepEqual(names(pages[0]),["x/a","x/added"]);
@@ -24,6 +24,7 @@ test("tree and ls paginate a snapshot plus staging, scoped by directory and dept
   assert.deepEqual(names(pages[1]),["x/c","x/d/e"]);
   assert.equal(pages[1].nextOffset,null);
   assert.deepEqual(names(pages[2]),["x/a","x/added","x/c"]);
+  assert.deepEqual(names(pages[4]),["x/a","x/added","x/c"]);
   assert.deepEqual(names(pages[3]),["x/a","x/added","x/c","x/d/e"]);
   await a.run('sdk.tree("hidden")',"NOT_FOUND");
   await a.run('sdk.tree("default","../x")',"INVALID_PATH");
@@ -87,6 +88,8 @@ test("search merges old snapshot and staging before ranking, with deletes and MI
     sdk.write("default","binary","alpha");
     sdk.commit("B");
   `);
+  const view = 'return [sdk.read("default","a.md"),sdk.tree("default").items.map(x=>x.path),sdk.search("alpha").items.map(x=>x.path)]';
+  assert.deepEqual(await a.run(view),["alpha",["a.md","binary","gone","stay"],["a.md","gone","stay"]]);
   const paths = 'const find = (q="alpha", opts) => sdk.search(q,opts ?? {}).items.map(x=>x.path);';
   assert.deepEqual(await a.run(paths+'return [find(),find("beta"),sdk.read("default","a.md")]'),
     [["a.md","gone","stay"],[],"alpha"]);
@@ -99,6 +102,7 @@ test("search merges old snapshot and staging before ranking, with deletes and MI
   `),[["binary","gone","own"],["gone"],"YWxwaGE="]);
   assert.deepEqual(await a.run(paths+'sdk.discard();sdk.refresh();return [find(),find("beta")]'),
     [["binary","new","stay"],["a.md"]]);
+  assert.deepEqual(await a.run(view),["beta",["a.md","binary","new","stay"],["binary","new","stay"]]);
   await a.run('sdk.writeBase64("default","binary","YWxwaGE=","application/octet-stream");sdk.commit("mime")');
   const head = await (await api("search?q=alpha")).json();
   assert.deepEqual(head.results.map((r:{path:string}) => r.path),["new","stay"]);
@@ -150,6 +154,7 @@ test("10,000 files fit a bounded start and page without omissions in tree and eq
       do {
         const opts = {limit:491,offset};
         const page = ${expression};
+        if (page.truncated !== (page.nextOffset !== null)) throw new Error("pagination");
         sizes.push(page.items.length);
         for (const item of page.items) names.push(item.path);
         offset = page.nextOffset;
@@ -159,4 +164,27 @@ test("10,000 files fit a bounded start and page without omissions in tree and eq
     assert.equal(result.sizes.at(-1),180);
     assert.deepEqual(result.names, Array.from({length:10000},(_,i)=>"folder/"+String(i).padStart(4,"0")));
   }
+});
+
+test("Setext headings bound sections and fenced and indented code do not create headings", async t => {
+  const {start} = await sdkServer(t);
+  const a = await start();
+  const intro = "Title\r\n=====\r\n\r\n    # skip\r\n\r\n";
+  const first = "First\r\n-----\r\n\r\n```\r\n# skip\r\n```\r\n";
+  const doc = intro + first + "## Next\r\nx";
+  const headings = await a.run('sdk.write("default","a.md",'+JSON.stringify(doc)+');return sdk.outline("default","a.md")');
+  assert.deepEqual(headings.map((h:{title:string})=>h.title), ["Title","First","Next"]);
+  assert.equal(headings[1].size,Buffer.byteLength(first));
+  assert.equal(await a.run('return sdk.readSection("default","a.md",6)'),first);
+});
+
+test("REST search does not occupy the HTTP thread during a delayed lookup", async t => {
+  const slow = `import {isMainThread} from 'node:worker_threads';
+    if (!isMainThread) await new Promise(resolve=>setTimeout(resolve,750));`;
+  const {url,api} = await sdkServer(t,{NODE_OPTIONS:"--import=data:text/javascript,"+encodeURIComponent(slow)});
+  const pending = api("search?q=note");
+  await new Promise(resolve=>setTimeout(resolve,100));
+  const ready = await fetch(url+"/health",{signal:AbortSignal.timeout(600)});
+  assert.equal(ready.status,200);
+  assert.equal((await pending).status,200);
 });
