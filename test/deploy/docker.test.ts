@@ -31,13 +31,15 @@ async function freePort() {
   return address.port;
 }
 
-test("production image: Compose init, data volume and loopback health",async t=>{
+test("production image: Compose, TLS, isolation and clean restore",async t=>{
   const project = "inf8n-test-"+randomBytes(6).toString("hex");
   const port = await freePort();
   const origin = "https://localhost:"+port;
+  const env = {...process.env,COMPOSE_DISABLE_ENV_FILE:"1",COMPOSE_PROJECT_NAME:project,
+    COMPOSE_FILE:resolve("compose.yaml"), INF8N_PORT:"0", INF8N_ORIGIN:origin};
   function compose(...args:string[]) {
-    return execFileSync("docker",["compose","--env-file","/dev/null","-p",project,"-f","compose.yaml",...args],{
-      env:{...process.env,INF8N_PORT:"0",INF8N_ORIGIN:origin},
+    return execFileSync("docker",["compose",...args],{
+      env,
       encoding:"utf8",stdio:["ignore","pipe","pipe"],timeout:120_000,
     }).trim();
   }
@@ -63,7 +65,8 @@ test("production image: Compose init, data volume and loopback health",async t=>
   const root = join(dir,"root.crt");
   await waitFor(async ()=>docker("cp",caddy+":/data/caddy/pki/authorities/local/root.crt",root));
   setDefaultCACertificates([readFileSync(root,"utf8")]);
-  await waitFor(async ()=>assert.equal((await fetch(origin+"/health")).status,200));
+  const waitForHealth = ()=>waitFor(async ()=>assert.equal((await fetch(origin+"/health")).status,200));
+  await waitForHealth();
   const client = new Client({name:"inf8n-acceptance",version:"1"});
   await client.connect(new StreamableHTTPClientTransport(new URL(origin+"/mcp"),{
     requestInit:{headers:{Authorization:"Bearer "+agentToken,Origin:origin}},
@@ -90,7 +93,12 @@ test("production image: Compose init, data volume and loopback health",async t=>
   const start = cli("start");
   const link = cli("run",start.session_id,'return sdk.publish("default","a.md")').result;
   assert.equal(link.rev,2);
-  assert.match(await (await fetch(origin+link.url)).text(),/<h1>Quartz<\/h1>/);
+  async function checkLink() {
+    const response = await fetch(origin+link.url);
+    assert.equal(response.status,200);
+    assert.match(await response.text(),/<h1>Quartz<\/h1>/);
+  }
+  await checkLink();
   const browser = await chromium.launch();
   try {
     // Ephemeral local CA, already independently verified by the Node clients.
@@ -131,8 +139,10 @@ test("production image: Compose init, data volume and loopback health",async t=>
     const rows = [];
     for (const pid of fs.readdirSync("/proc").filter(p=>/^\\d+$/.test(p))) {
       const file = name=>fs.readFileSync("/proc/"+pid+"/"+name,"utf8");
-      if (!file("cmdline").split("\\0").includes("/app/src/runner.ts")) continue;
-      rows.push({status:file("status"),envBytes:file("environ").length});
+      if (Number(pid) === process.pid) continue;
+      const status = file("status");
+      if (!/^Uid:\\s+65534\\s/m.test(status)) continue;
+      rows.push({status,envBytes:file("environ").length});
     }
     for (const path of ["/data/inf8n","/data/inf8n/inf8n.sqlite"]) {
       try {fs.accessSync(path,fs.constants.R_OK);process.exit(1)} catch (e) {if(e.code!=="EACCES")throw e}
@@ -144,7 +154,10 @@ test("production image: Compose init, data volume and loopback health",async t=>
     assert.equal(runner.envBytes,0);
     assert.match(runner.status,/Uid:\s+65534\s+65534/);
     assert.match(runner.status,/Gid:\s+65534\s+65534/);
-    assert.match(runner.status,/CapEff:\s+0+\n/);
+    assert.match(runner.status,/^Groups:[ \t]*(?:65534[ \t]*)?$/m);
+    for (const cap of ["Inh","Prm","Eff","Amb"]) {
+      assert.match(runner.status,new RegExp("^Cap"+cap+":\\s+0+$","m"));
+    }
     assert.match(runner.status,/Seccomp:\s+2\n/);
   }
   assert.deepEqual((await Promise.all(held)).map(r=>r.error),["MEMORY_LIMIT","MEMORY_LIMIT"]);
@@ -178,34 +191,35 @@ test("production image: Compose init, data volume and loopback health",async t=>
     const dest = join(dir,label);
     assert.equal(cli("pull","default","b.bin",dest).version,2);
     assert.deepEqual(readFileSync(dest),bytes);
-    assert.match(await (await fetch(origin+link.url)).text(),/<h1>Quartz<\/h1>/);
+    await checkLink();
     assert.equal((await (await api("publications")).json()).publications[0].slug,link.slug);
     t.diagnostic(label+": tokens, rights, revisions, versioned bytes, FTS after rollback and live public link");
   }
   await checkData("initial");
   compose("up","-d","--force-recreate","--wait","--wait-timeout","30");
   assert.notEqual(compose("ps","-q","inf8n"),service);
-  await waitFor(async ()=>assert.equal((await fetch(origin+"/health")).status,200));
+  await waitForHealth();
   assert.equal((await run(id,"return 0")).error,"SESSION_EXPIRED");
   await checkData("recreated");
   const archive = join(dir,"backup.tar");
   function maintenance(action:string) {
     execFileSync("sh",["deploy/"+action+".sh",archive],{
-      env:{...process.env,COMPOSE_DISABLE_ENV_FILE:"1",COMPOSE_PROJECT_NAME:project,COMPOSE_FILE:resolve("compose.yaml"),
-        INF8N_ORIGIN:origin,INF8N_PORT:"0"},
+      env,
       stdio:"pipe",timeout:60_000,
     });
   }
   maintenance("backup");
+  await waitForHealth();
   assert.throws(()=>maintenance("backup"));
   assert.throws(()=>maintenance("restore"));
   // Only the randomly named test project's volume is removed.
   compose("stop","inf8n");
+  assert.throws(()=>maintenance("restore"));
   compose("rm","-f","inf8n");
   docker("volume","rm",project+"_data");
   maintenance("restore");
   compose("up","-d","--wait","--wait-timeout","30");
-  await waitFor(async ()=>assert.equal((await fetch(origin+"/health")).status,200));
+  await waitForHealth();
   await checkData("restored");
   assert.equal(cli("start").base_rev,4);
 });
