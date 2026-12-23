@@ -55,8 +55,7 @@ test("start tree matches its base_rev during concurrent commits and FTS reads",a
     await new Promise(resolve=>setTimeout(resolve,5));
   }
   const reads = Array.from({length:100},async()=>{
-    const r = await api("start","POST",{});
-    const {base_rev,tree} = await r.json();
+    const {base_rev,tree} = (await start()).preview;
     return [base_rev,tree.map((item:{path:string})=>item.path)];
   });
   const searches = Array.from({length:8},async()=> (await api("search?q=test")).json());
@@ -69,12 +68,12 @@ test("start uses its full workspace budget before tree entries, even beyond the 
   const {start,api} = await sdkServer(t);
   await (await start()).run('sdk.write("default","file","test");sdk.commit("init")');
   for(let i=0;i<100;i++) assert.equal((await api("workspaces","POST",{name:"w"+i})).status,201);
-  const all = await (await api("start","POST",{})).json();
+  const {preview:all} = await start();
   assert.equal(all.workspaces.length,101);
   assert.equal(all.tree[0].path,"file");
   assert.equal(all.truncated,false);
   await api("workspaces","POST",{name:"z".repeat(15000)});
-  const page = await (await api("start","POST",{})).json();
+  const {preview:page} = await start();
   assert.equal(page.workspaces.length,101);
   assert.equal(page.truncated,true);
   assert.deepEqual(page.tree,[]);
@@ -176,4 +175,24 @@ test("JSON budget includes UTF-8, separators and stdout at the exact byte bounda
   await run('const x={};x.x=x;return x',"SCRIPT_ERROR");
   assert.deepEqual(await run('return [new String("x"),new Boolean(false),new Number(42),new Date(0)]'),
     ["x",false,42,"1970-01-01T00:00:00.000Z"]);
+});
+
+test("logging from a result getter shares the output budget before later getters execute",async t=>{
+  const {run} = await (await sdkServer(t)).start();
+  for (const code of [
+    'return {get x(){console.log("a".repeat(600000));return "b".repeat(600000)},get y(){throw 1}}',
+    'return ["x".repeat(600000), {toJSON(){console.log("b".repeat(600000));throw 1}}]',
+  ]) await run(code,"OUTPUT_LIMIT");
+  assert.deepEqual(await run('return {get x(){console.log("ok");return 42}}'),{x:42});
+});
+
+test("Setext ignores list and quote continuations, indented comments and quoted YAML keys",async t=>{
+  const {run} = await (await sdkServer(t)).start();
+  const doc = [
+    "---","  # comment",'"key:part": value',"---","# Title",
+    "- list","  more","---","> quote","lazy continuation","---",
+    "Real section","---","body",
+  ].join("\n");
+  const headings = await run('sdk.write("default","a.md",'+JSON.stringify(doc)+');return sdk.outline("default","a.md")');
+  assert.deepEqual(headings.map((h:{line:number;title:string})=>[h.line,h.title]),[[5,"Title"],[12,"Real section"]]);
 });

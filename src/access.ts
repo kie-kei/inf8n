@@ -69,8 +69,7 @@ export function* workspaceRows(db: DatabaseSync, user: ReturnType<typeof authent
 }
 
 export function listWorkspaces(db: DatabaseSync, user: ReturnType<typeof authenticate>, limit: number, offset: number) {
-  const {items:workspaces,...pagination} = page(workspaceRows(db,user,limit+1,offset),limit,offset);
-  return {workspaces,...pagination};
+  return page(workspaceRows(db,user,limit+1,offset),limit,offset);
 }
 
 export function createWorkspace(db: DatabaseSync, token: string, data: unknown) {

@@ -4,8 +4,8 @@ import { test } from "node:test";
 import { sdkServer } from "../sdk-harness.ts";
 
 test("the public start manual stays within 500 o200k_base tokens",async t=>{
-  const {api} = await sdkServer(t);
-  const {manual} = await (await api("start","POST",{})).json();
+  const {start} = await sdkServer(t);
+  const {manual} = (await start()).preview;
   assert.ok(manual);
   const tokens = Number(execFileSync("uv",[
     "run","--no-project","--with","tiktoken==0.14.0","python","-c",

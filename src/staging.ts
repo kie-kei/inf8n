@@ -85,7 +85,9 @@ export function editFile(db: DatabaseSync, snapshot: Snapshot, tokenId: number, 
   const reading = method === "read" || method === "readBase64";
   const { workspaceId, admin } = authorize(db, tokenId, workspace, reading ? "read" : "write");
   if (reading) {
-    if (method === "read" && args.length === 3) object(value, []);
+    if (method === "read" && args.length === 3) {
+      if (value !== undefined) object(value, []);
+    }
     else input(args.length === 2);
     const max = method === "read" ? rpcLimit - 2 : Math.floor((rpcLimit - 2) / 4) * 3;
     const file = content(db, snapshot, workspaceId, path, max);

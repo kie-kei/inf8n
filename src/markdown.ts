@@ -24,8 +24,8 @@ function frontmatterEnd(lines: Iterable<string>) {
       if (!/^\uFEFF?---$/.test(text)) return 0;
     } else if (text === "---" || text === "...") {
       return mapping ? line : 0;
-    } else if (!mapping && text && !text.startsWith("#")) {
-      if (!/^[^\s:][^:]*:(?:\s|$)/.test(text)) return 0;
+    } else if (!mapping && text && !text.trimStart().startsWith("#")) {
+      if (!/^\s*\S.*:(?:\s|$)/.test(text)) return 0;
       mapping = true;
     }
   }
@@ -40,6 +40,7 @@ function outline(lines: Iterable<string>, skip: number) {
   let previous: { title: string; start: number; line: number } | undefined;
   let line = 0, offset = 0, budget = rpcLimit;
   let fence: RegExp | undefined;
+  let continuation = false;
   function close(level: number, end: number) {
     while (stack.length && stack.at(-1)!.heading.level >= level) {
       const current = stack.pop()!;
@@ -60,15 +61,21 @@ function outline(lines: Iterable<string>, skip: number) {
     }
     const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(text);
     if (marker && !(marker[1]![0] === "`" && marker[2]!.includes("`"))) {
+      continuation = false;
       fence = new RegExp("^ {0,3}" + marker[1]![0] + "{" + marker[1]!.length + ",}[ \\t]*$");
       continue;
     }
     const heading = /^ {0,3}(#{1,6})(?=[ \t]|$)(.*)$/.exec(text);
     const underline = /^ {0,3}(=+|-+)[ \t]*$/.exec(text);
+    // A lazy continuation belongs to the preceding list/quote, not to
+    // a new Setext paragraph. A blank line or block break ends that context.
+    if (!text.trim() || heading || underline || /^ {0,3}(?:\*[ \t]*){3,}$|^ {0,3}(?:_[ \t]*){3,}$/.test(text)) {
+      continuation = false;
+    } else if (/^ {0,3}(?:>|(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$))/.test(text)) {
+      continuation = true;
+    }
     if (!heading && !(underline && candidate)) {
-      const block = /^(?: {4}| {0,3}\t)/.test(text) ||
-        /^ {0,3}(?:>|(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$))/.test(text);
-      if (text.trim() && !block && !underline) {
+      if (text.trim() && !continuation && !underline && !/^(?: {4}| {0,3}\t)/.test(text)) {
         previous = { title:text.trim(), start, line };
       }
       continue;

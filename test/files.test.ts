@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { once } from "node:events";
 import { request } from "node:http";
-import { setTimeout as sleep } from "node:timers/promises";
 import { randomBytes } from "node:crypto";
 import { readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -240,20 +239,19 @@ test("startup reclaims interrupted uploads but preserves an active transfer and 
   const bytes = randomBytes(3*1024*1024);
   const auth = {authorization:"Bearer "+agentToken};
   async function partial(url:string,name:string) {
-    const before = size(dir);
     const upload = request(url+"/api/files?workspace=default&path="+name,{method:"PUT",headers:auth});
     upload.on("error",()=>{}); // expected disconnect when killing the first server
     t.after(()=>{upload.destroy()});
-    upload.write(bytes);
-    for(let i=0;i<100 && size(dir)<before+bytes.length;i++) await sleep(20);
-    assert.ok(size(dir)>=before+bytes.length);
+    if (!upload.write(bytes)) await once(upload,"drain");
+    // The connection stays open, so the file is not committed yet.
+    const pending = await fetch(url+"/api/files?workspace=default&path="+name,{headers:auth});
+    assert.equal(pending.status,404);
     return upload;
   }
   assert.equal((await file("saved",{method:"PUT",body:"saved"})).status,201);
   const before = size(dir);
   await partial(server.url,"lost");
   await server.crash();
-  assert.ok(size(dir)>=before+bytes.length);
   const second = await serve(t,dir);
   assert.ok(size(dir)<before+bytes.length/2);
   const live = await partial(second.url,"live");

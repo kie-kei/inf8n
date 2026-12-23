@@ -15,7 +15,8 @@ export async function sdkServer(t: TestContext, env: NodeJS.ProcessEnv = {}) {
   async function start(token = admin) {
     const response = await api("start", "POST", {}, token);
     assert.equal(response.status, 200);
-    const { session_id, base_rev } = await response.json();
+    const preview = await response.json();
+    const { session_id, base_rev } = preview;
     async function run(code: string, error?: string, signal?: AbortSignal) {
       const response = await api("run", "POST", { session_id, code }, token, signal);
       const body = await response.json();
@@ -26,7 +27,7 @@ export async function sdkServer(t: TestContext, env: NodeJS.ProcessEnv = {}) {
       assert.equal(response.status, 200, JSON.stringify(body).slice(0, 300));
       return body.result;
     }
-    return { session_id, base_rev, run };
+    return { session_id, base_rev, run, preview };
   }
   async function restart() {
     await server.stop();

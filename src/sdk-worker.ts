@@ -45,8 +45,12 @@ port.on("message", (text: string) => {
   try {
     const user = authenticate(db, workerData.tokenId);
     const request = JSON.parse(text);
-    object(request, ["method", "args"]);
+    object(request, ["method", "args", "lastUndefined"]);
     input(typeof request.method === "string" && Array.isArray(request.args));
+    if (request.lastUndefined !== undefined) {
+      input(request.lastUndefined === true && request.args.at(-1) === null);
+      request.args[request.args.length-1] = undefined;
+    }
     const { result, ...update } = dispatch(user, request.method, request.args);
     if (typeof result === "string") checkTextSize(result);
     const reply = JSON.stringify(result);
@@ -124,7 +128,7 @@ function dispatch(user: ReturnType<typeof authenticate>, method: string, args: u
       if (user.role !== "admin") throw new ApiError(403,"FORBIDDEN");
       if (snapshot.changes.size) throw new ApiError(409,"STAGING_NOT_EMPTY");
       input(args.length === 1 || args.length === 2);
-      const opts = args.length === 1 ? {} : args[1];
+      const opts = args[1] === undefined ? {} : args[1];
       object(opts, ["workspace"]);
       result = rollback(db, user.id, {
         targetRev: args[0], expectedHead: snapshot.baseRev, workspace: opts.workspace,
@@ -140,12 +144,11 @@ function dispatch(user: ReturnType<typeof authenticate>, method: string, args: u
   }
   input(args.length <= 1);
   if (method === "help") {
-    if (!args.length) return { result: manual };
+    if (args[0] === undefined) return { result: manual };
     input(typeof args[0] === "string" && Object.hasOwn(help,args[0]));
     return { result: help[args[0]] };
   }
   input(method === "workspaces");
   const { limit, offset } = options(args[0]);
-  const { workspaces: items, ...page } = listWorkspaces(db, user, limit, offset);
-  return { result: { items, ...page } };
+  return { result: listWorkspaces(db, user, limit, offset) };
 }

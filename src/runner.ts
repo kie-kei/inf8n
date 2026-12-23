@@ -88,7 +88,7 @@ const log = vm.newFunction("log", line => {
   const encoded = boundedString(line, remaining + 2, "OUTPUT_LIMIT").slice(1, -1);
   remaining -= Buffer.byteLength(encoded);
   stdout += encoded;
-  return vm.newNumber(remaining);
+  return vm.undefined;
 });
 const rpc = vm.newFunction("rpc", request => {
   if (!request) fail("RPC_LIMIT");
@@ -100,15 +100,17 @@ const bootstrap = vm.unwrapResult(vm.evalCode(`
     const { stringify, parse } = JSON;
     const at = Function.prototype.call.bind(String.prototype.charCodeAt);
     const asString = String;
-    let available = ${remaining};
+    // Getters may log while the result is being encoded. Both producers
+    // must debit the same budget, including nested calls.
+    const output = {left: ${remaining}};
     const isArray = Array.isArray;
     const {keys, create} = Object;
     const {apply} = Reflect;
     const join = Function.prototype.call.bind(Array.prototype.join);
-    const active = new WeakSet();
-    const seen = active.has.bind(active);
-    const enter = active.add.bind(active);
-    const leave = active.delete.bind(active);
+    const Stack = WeakSet;
+    const seen = Function.prototype.call.bind(Stack.prototype.has);
+    const enter = Function.prototype.call.bind(Stack.prototype.add);
+    const leave = Function.prototype.call.bind(Stack.prototype.delete);
     const boxed = Type => Function.prototype[Symbol.hasInstance].bind(Type);
     const stringObject = boxed(String), numberObject = boxed(Number);
     const booleanObject = boxed(Boolean), bigintObject = boxed(BigInt);
@@ -138,12 +140,13 @@ const bootstrap = vm.unwrapResult(vm.evalCode(`
     // QuickJS can exhaust its heap growing one contiguous stringify buffer
     // before reaching the RPC limit. Keep bounded chunks instead; call user
     // getters/toJSON only once and let JSON.stringify escape each scalar.
-    function encode(value, max, overflow) {
-      let left = max, chunk = "";
+    function encode(value, budget, overflow) {
+      const active = new Stack();
+      let chunk = "";
       const chunks = create(null);
       chunks.length = 0;
       function emit(text) {
-        if (left < 0) overflow();
+        if (budget.left < 0) overflow();
         chunk += text;
         if (chunk.length >= 8192) {
           chunks[chunks.length++] = chunk;
@@ -151,7 +154,7 @@ const bootstrap = vm.unwrapResult(vm.evalCode(`
         }
       }
       function quoted(text) {
-        left = stringBytes(text, left, overflow);
+        budget.left = stringBytes(text, budget.left, overflow);
         emit(stringify(text));
       }
       function visit(holder, key, member, comma) {
@@ -171,19 +174,19 @@ const bootstrap = vm.unwrapResult(vm.evalCode(`
           if (member) return false;
           part = null;
         }
-        if (comma) { left--; emit(","); }
-        if (member) { left--; quoted(key); emit(":"); }
+        if (comma) { budget.left--; emit(","); }
+        if (member) { budget.left--; quoted(key); emit(":"); }
         if (typeof part === "string") quoted(part);
         else if (part === null || typeof part !== "object") {
           if (typeof part === "bigint") throw new Invalid();
           const text = stringify(part);
-          left -= text.length;
+          budget.left -= text.length;
           emit(text);
         } else {
-          if (seen(part)) throw new Invalid();
-          enter(part);
+          if (seen(active,part)) throw new Invalid();
+          enter(active,part);
           try {
-            left -= 2;
+            budget.left -= 2;
             if (isArray(part)) {
               emit("[");
               const length = part.length;
@@ -198,7 +201,7 @@ const bootstrap = vm.unwrapResult(vm.evalCode(`
               }
               emit("}");
             }
-          } finally { leave(part); }
+          } finally { leave(active,part); }
         }
         return true;
       }
@@ -207,47 +210,53 @@ const bootstrap = vm.unwrapResult(vm.evalCode(`
       chunks[chunks.length++] = chunk;
       return join(chunks, "");
     }
-    // Undefined in an array would become null over JSON. Omit only the
-    // declared optional last argument; never turn extra args into a valid call.
-    const call = (method, args, optionalIndex) => {
-      if (optionalIndex === args.length - 1 && args[optionalIndex] === undefined) args.length--;
-      return parse(rpc(encode({method, args}, ${rpcLimit}, rpc)));
+    // JSON turns undefined array entries into null. Preserve an explicitly
+    // omitted last argument without altering arity or knowing SDK signatures.
+    const call = (method, args) => {
+      const request = {method, args};
+      if (args.length && args[args.length-1] === undefined) request.lastUndefined = true;
+      return parse(rpc(encode(request, {left:${rpcLimit}}, rpc)));
     };
     globalThis.sdk = Object.freeze({
-      workspaces: (...args) => call("workspaces", args, 0),
-      publish: (...args) => call("publish", args, 2),
-      rollback: (...args) => call("rollback", args, 1),
+      workspaces: (...args) => call("workspaces", args),
+      publish: (...args) => call("publish", args),
+      rollback: (...args) => call("rollback", args),
       readAt: (...args) => call("readAt", args),
-      history: (...args) => call("history", args, 0),
+      history: (...args) => call("history", args),
       outline: (...args) => call("outline", args),
       readLines: (...args) => call("readLines", args),
       readSection: (...args) => call("readSection", args),
-      search: (...args) => call("search", args, 1),
-      ls: (...args) => call("ls", args, 3),
-      tree: (...args) => call("tree", args, 3),
-      diff: (...args) => call("diff", args, args.length === 1 ? 0 : 2),
-      status: (...args) => call("status", args, 0),
+      search: (...args) => call("search", args),
+      ls: (...args) => call("ls", args),
+      tree: (...args) => call("tree", args),
+      diff: (...args) => call("diff", args),
+      status: (...args) => call("status", args),
       discard: (...args) => call("discard", args),
       refresh: (...args) => call("refresh", args),
       readBase64: (...args) => call("readBase64", args),
-      writeBase64: (...args) => call("writeBase64", args, 3),
+      writeBase64: (...args) => call("writeBase64", args),
       append: (...args) => call("append", args),
       delete: (...args) => call("delete", args),
       commit: (...args) => call("commit", args),
-      help: (...args) => call("help", args, 0),
-      read: (...args) => call("read", args, 2),
+      help: (...args) => call("help", args),
+      read: (...args) => call("read", args),
       write: (...args) => call("write", args),
     });
+    function printText(text) {
+      // stdout is already quoted in the response envelope.
+      output.left = stringBytes(text,output.left+2,log);
+      log(stringify(text));
+    }
     const print = (...args) => {
       for (let i = 0; i < args.length; i++) {
-        if (i) available = log('" "');
-        available = log(encode(asString(args[i]), available + 2, log));
+        if (i) printText(" ");
+        printText(asString(args[i]));
       }
-      available = log(stringify("\\n"));
+      printText("\\n");
     };
     globalThis.console = Object.freeze({log: print, warn: print, error: print});
     const AsyncFunction = (async function(){}).constructor;
-    return async source => encode((await new AsyncFunction(source)()) ?? null, available, log);
+    return async source => encode((await new AsyncFunction(source)()) ?? null, output, log);
   })
 `));
 const evaluate = vm.unwrapResult(vm.callFunction(bootstrap, vm.undefined, log, rpc));
