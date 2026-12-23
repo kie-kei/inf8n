@@ -16,9 +16,9 @@ function tempDir(t: TestContext) {
   return dir;
 }
 
-export function invokeCli(args: string[], env: NodeJS.ProcessEnv = {}) {
+export function invokeCli(args: string[], env: NodeJS.ProcessEnv = {}, input?: string) {
   return spawnSync(process.execPath, [cli, ...args], {
-    env: { ...process.env, ...env }, encoding: "utf8", timeout: 5000,
+    env: { ...process.env, ...env }, input, encoding: "utf8", timeout: 15000, maxBuffer: 2 * 1024 * 1024,
   });
 }
 
@@ -38,8 +38,10 @@ function init(dir: string) {
   return credentials as { adminToken: string; agentToken: string };
 }
 
-async function serve(t: TestContext, dir: string) {
-  const child = spawn(process.execPath, [cli, "serve", "--data-dir", dir, "--port", "0"]);
+async function serve(t: TestContext, dir: string, env: NodeJS.ProcessEnv = {}) {
+  const child = spawn(process.execPath, [cli, "serve", "--data-dir", dir, "--port", "0"], {
+    env: { ...process.env, ...env },
+  });
   let errors = "";
   child.stderr.setEncoding("utf8").on("data", (text) => { errors += text; });
   const closed = once(child, "close");

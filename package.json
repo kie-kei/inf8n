@@ -17,5 +17,9 @@
   "devDependencies": {
     "@types/node": "^24.19.5",
     "typescript": "^5.9.3"
+  },
+  "dependencies": {
+    "@jitl/quickjs-wasmfile-release-sync": "0.32.0",
+    "quickjs-emscripten-core": "0.32.0"
   }
 }

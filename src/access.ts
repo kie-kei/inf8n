@@ -45,25 +45,30 @@ export function authorize(db: DatabaseSync, token: string, workspace: string, ac
   return { workspaceId: access.workspaceId, tokenId: access.tokenId, admin: access.admin };
 }
 
-export function listWorkspaces(db: DatabaseSync, user: ReturnType<typeof authenticate>, limit = 100, offset = 0) {
+export function listWorkspaces(db: DatabaseSync, user: ReturnType<typeof authenticate>, limit = 100, offset = 0, bytes = Infinity) {
   const rows = user.role === "admin"
     ? db.prepare(`
         SELECT name, 'rw' AS access, 1 AS can_publish FROM workspaces
         ORDER BY name LIMIT ? OFFSET ?
-      `).all(limit + 1, offset)
+      `).iterate(limit + 1, offset)
     : db.prepare(`
         SELECT w.name, g.access, g.can_publish
         FROM workspace_grants g JOIN workspaces w ON w.id = g.workspace_id
         WHERE g.token_id = ? ORDER BY w.name LIMIT ? OFFSET ?
-      `).all(user.id, limit + 1, offset);
-  const truncated = rows.length > limit;
-  if (truncated) rows.pop();
-  return {
-    workspaces: rows.map(({ name, access, can_publish }) => ({
-      name, access, publish: can_publish === 1,
-    })),
-    truncated, nextOffset: truncated ? offset + rows.length : null,
-  };
+      `).iterate(user.id, limit + 1, offset);
+  const workspaces = [];
+  let truncated = false;
+  for (const row of rows) {
+    const item = { name: String(row.name), access: String(row.access), publish: row.can_publish === 1 };
+    if (Number.isFinite(bytes)) bytes -= Buffer.byteLength(JSON.stringify(item)) + 1;
+    if (workspaces.length === limit || bytes < 0) {
+      if (!workspaces.length) throw new ApiError(413, "OUTPUT_LIMIT");
+      truncated = true;
+      break;
+    }
+    workspaces.push(item);
+  }
+  return { workspaces, truncated, nextOffset: truncated ? offset + workspaces.length : null };
 }
 
 export function createWorkspace(db: DatabaseSync, token: string, data: unknown) {

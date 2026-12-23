@@ -7,6 +7,7 @@ import { blobDirectory, stageBlob } from "./cas.ts";
 import { changeFile, readFile, tree } from "./files.ts";
 import { authenticate, authorize, createWorkspace, listWorkspaces } from "./access.ts";
 import { history, revisionDetails, rollback } from "./history.ts";
+import { codeMode } from "./sessions.ts";
 import { listRules, replaceRules } from "./rules.ts";
 import { createToken, listTokens, revokeToken } from "./tokens.ts";
 import { ApiError, filePath } from "./validation.ts";
@@ -43,12 +44,12 @@ function pagination(params: URLSearchParams) {
   return [integer(params, "limit", 1, 500) ?? 100, integer(params, "offset", 0) ?? 0] as const;
 }
 
-async function readJson(req: IncomingMessage): Promise<unknown> {
+async function readJson(req: IncomingMessage, max = 64 * 1024): Promise<unknown> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > 64 * 1024) throw new ApiError(413, "BODY_TOO_LARGE");
+    if (size > max) throw new ApiError(413, "BODY_TOO_LARGE");
     chunks.push(chunk);
   }
   try {
@@ -65,6 +66,7 @@ function json(res: ServerResponse, status: number, value: unknown) {
 
 export function createApi(db: DatabaseSync, dataDir: string) {
   const blobs = blobDirectory(dataDir);
+  const sessions = codeMode(db, dataDir);
   async function handle(req: IncomingMessage, res: ServerResponse) {
     const [route, ...query] = (req.url ?? "").split("?");
     if (req.method === "GET" && route === "/health") return json(res, 200, { status: "ok" });
@@ -75,6 +77,16 @@ export function createApi(db: DatabaseSync, dataDir: string) {
     if ((route === "/api/tokens" || route === "/api/rules" || route === "/api/rollback" ||
         (route === "/api/workspaces" && req.method === "POST")) && user.role !== "admin") {
       throw new ApiError(403, "FORBIDDEN");
+    }
+    if (req.method === "POST" && route === "/api/run") {
+      const body = await readJson(req, 6 * 128 * 1024 + 1024);
+      if (res.destroyed) return;
+      const controller = new AbortController();
+      res.once("close", () => controller.abort());
+      return json(res, 200, await sessions.run(authenticate(db, token), body, controller.signal));
+    }
+    if (req.method === "POST" && route === "/api/start") {
+      return json(res, 200, sessions.start(user));
     }
     if (req.method === "POST" && route === "/api/rollback") {
       // Never silently widen a workspace rollback to all workspaces.
@@ -167,6 +179,9 @@ export function createApi(db: DatabaseSync, dataDir: string) {
       json(res, error.status, { error: error.message });
     });
   });
-  server.once("close", () => db.close());
+  server.once("close", () => {
+    sessions.close();
+    db.close();
+  });
   return server;
 }

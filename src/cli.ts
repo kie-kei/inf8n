@@ -44,7 +44,7 @@ async function main() {
     console.log(JSON.stringify(tokenCommand(process.argv.slice(3))));
     return;
   }
-  if (action === "push" || action === "pull") {
+  if (action === "start" || action === "run" || action === "push" || action === "pull") {
     console.log(JSON.stringify(await remote(action, process.argv.slice(3))));
     return;
   }
@@ -55,7 +55,7 @@ async function main() {
   const dir = values["data-dir"];
   const [command] = positionals;
   if (!dir || positionals.length !== 1 || (command !== "init" && command !== "serve")) {
-    throw new Error("Usage: inf8n push WS LOCAL PATH | pull WS PATH LOCAL | token create|list|revoke | init|serve --data-dir DIR [--port PORT]");
+    throw new Error("Usage: inf8n start | run SESSION_ID CODE | push WS LOCAL PATH | pull WS PATH LOCAL | token create|list|revoke | init|serve --data-dir DIR [--port PORT]");
   }
   if (command === "init") {
     if (values.port !== undefined) throw new Error("--port is only valid for serve");
