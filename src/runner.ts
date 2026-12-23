@@ -58,12 +58,16 @@ const code = receive(kind.source, sourceLimit);
 // ArrayBuffers. Cap *all* linear memory, including QuickJS and its stack.
 const memoryLimit = 32 * 1024 * 1024;
 const pages = memoryLimit / 65536;
-const wasmMemory = new WebAssembly.Memory({ initial: pages, maximum: pages });
+// Emscripten uses Memory.grow when malloc runs out of space. The memory
+// is already at its hard maximum: terminate rather than throw into guest JS.
+class FixedHeap extends WebAssembly.Memory {
+  override grow(): never { fail("MEMORY_LIMIT"); }
+}
+const wasmMemory = new FixedHeap({ initial: pages, maximum: pages });
 // NodeNext sees the CJS default wrapper; native ESM supplies the variant directly.
 const variant = "default" in quickjs ? quickjs.default : quickjs;
 const engine = await newQuickJSWASMModuleFromVariant(newVariant(variant, { wasmMemory }));
 const runtime = engine.newRuntime();
-runtime.setMemoryLimit(memoryLimit);
 runtime.setMaxStackSize(512 * 1024);
 const vm = runtime.newContext();
 
@@ -80,9 +84,11 @@ function boundedString(value: QuickJSHandle, max: number, error: string) {
 let stdout = "";
 let remaining = outputLimit - Buffer.byteLength('{"result":,"stdout":""}');
 const log = vm.newFunction("log", line => {
+  if (!line) fail("OUTPUT_LIMIT");
   const encoded = boundedString(line, remaining + 2, "OUTPUT_LIMIT").slice(1, -1);
   remaining -= Buffer.byteLength(encoded);
   stdout += encoded;
+  return vm.newNumber(remaining);
 });
 const rpc = vm.newFunction("rpc", request => {
   if (!request) fail("RPC_LIMIT");
@@ -92,21 +98,47 @@ const rpc = vm.newFunction("rpc", request => {
 const bootstrap = vm.unwrapResult(vm.evalCode(`
   ((log, rpc) => {
     const { stringify, parse } = JSON;
-    const call = (method, args) => {
-      // Reject obviously oversized strings before allocating the JSON envelope.
-      for (let i = 0; i < args.length; i++) {
-        if (typeof args[i] === "string" && args[i].length >= ${rpcLimit}) rpc();
+    const at = Function.prototype.call.bind(String.prototype.charCodeAt);
+    const asString = String;
+    let available = ${remaining};
+    // Count string payloads as JSON walks the graph, before e.g. a repeated
+    // reference expands into a giant string. Check the exact encoded size
+    // (including punctuation, escapes and UTF-8) before crossing the bridge.
+    function encode(value, max, overflow) {
+      let left = max;
+      const text = stringify(value, (key, part) => {
+        if (typeof part === "string") left -= part.length + 2;
+        if (left < 0) overflow();
+        return part;
+      }) ?? "null";
+      let bytes = text.length;
+      if (bytes > max) overflow();
+      if (bytes * 3 > max) {
+        for (let i = 0; i < text.length; i++) {
+          const unit = at(text, i);
+          if (unit >= 0xd800 && unit <= 0xdbff) { bytes += 2; i++; }
+          else if (unit >= 0x800) bytes += 2;
+          else if (unit >= 0x80) bytes++;
+          if (bytes > max) overflow();
+        }
       }
-      return parse(rpc(stringify({method, args})));
-    };
+      return text;
+    }
+    const call = (method, args) => parse(rpc(encode({method, args}, ${rpcLimit}, rpc)));
     globalThis.sdk = Object.freeze({
       workspaces: (...args) => call("workspaces", args),
       help: (...args) => call("help", args),
     });
-    const print = (...args) => log(stringify(args.join(" ") + "\\n"));
+    const print = (...args) => {
+      for (let i = 0; i < args.length; i++) {
+        if (i) available = log('" "');
+        available = log(encode(asString(args[i]), available + 2, log));
+      }
+      available = log(stringify("\\n"));
+    };
     globalThis.console = Object.freeze({log: print, warn: print, error: print});
     const AsyncFunction = (async function(){}).constructor;
-    return async source => stringify((await new AsyncFunction(source)()) ?? null) ?? "null";
+    return async source => encode((await new AsyncFunction(source)()) ?? null, available, log);
   })
 `));
 const evaluate = vm.unwrapResult(vm.callFunction(bootstrap, vm.undefined, log, rpc));
@@ -117,9 +149,6 @@ while (runtime.hasPendingJob()) {
   if (jobs.error) fail("SCRIPT_ERROR");
 }
 const state = vm.getPromiseState(result.value);
-if (state.type === "rejected") {
-  fail(vm.getString(state.error).includes("out of memory") ? "MEMORY_LIMIT" : "SCRIPT_ERROR");
-}
 if (state.type !== "fulfilled") fail("SCRIPT_ERROR");
 const json = boundedString(state.value, remaining, "OUTPUT_LIMIT");
 send(kind.result, '{"result":' + json + ',"stdout":"' + stdout + '"}');

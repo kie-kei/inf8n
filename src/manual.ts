@@ -1,0 +1,2 @@
+export const manual = `Pass session_id and a JavaScript async function body to run. Use return for JSON results; console.log/warn/error go to stdout. Each run has fresh globals. No imports, host APIs or network.
+SDK methods are synchronous. sdk.workspaces({limit:100, offset:0}) returns {items, truncated, nextOffset}; start at offset 0, not after this preview. sdk.help() lists topics. Limits: 10 s, 32 MiB guest, 128 KiB source, 1 MiB output.`;

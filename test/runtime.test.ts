@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { chmodSync } from "node:fs";
+import { chmodSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { init, invokeCli, serve, tempDir } from "./harness.ts";
 
@@ -21,7 +22,13 @@ async function setup(t: TestContext, env: NodeJS.ProcessEnv = {}) {
   function run(session_id: string, code: string, token = agent, signal?: AbortSignal) {
     return post("run", { session_id, code }, token, signal);
   }
-  return { dir, server, post, start, run, admin, agent };
+  async function revoke(id: number) {
+    const response = await fetch(server.url + "/api/tokens?id=" + id, {
+      method: "DELETE", headers: { authorization: "Bearer " + admin },
+    });
+    assert.equal(response.status, 200);
+  }
+  return { dir, server, post, start, run, revoke, admin, agent };
 }
 
 test("start fixes HEAD, returns a bounded private preview and unique sessions", async t => {
@@ -107,10 +114,15 @@ test("enforces source, RPC, output and guest allocation budgets without partial 
   for (const [source, error] of [
     ["//" + "я".repeat(64 * 1024), "SOURCE_LIMIT"],
     ['return "я".repeat(530000)', "OUTPUT_LIMIT"],
+    ['return Array(100).fill("a".repeat(500000))', "OUTPUT_LIMIT"],
+    ['console.log("x".repeat(12 * 1024 * 1024))', "OUTPUT_LIMIT"],
+    ['return "x".repeat(12 * 1024 * 1024)', "OUTPUT_LIMIT"],
     ['console.log("a".repeat(600000)); return "b".repeat(500000)', "OUTPUT_LIMIT"],
     ['try { console.log("a".repeat(1100000)); } catch {} return true', "OUTPUT_LIMIT"],
     ['sdk.help("a".repeat(8 * 1024 * 1024))', "RPC_LIMIT"],
     ['new ArrayBuffer(40 * 1024 * 1024)', "MEMORY_LIMIT"],
+    ['try { new ArrayBuffer(40 * 1024 * 1024); } catch {} return true', "MEMORY_LIMIT"],
+    ['throw new Error("out of memory")', "SCRIPT_ERROR"],
     ['throw new Error("test")', "SCRIPT_ERROR"],
   ] as const) {
     const response = await run(session_id, source);
@@ -121,18 +133,20 @@ test("enforces source, RPC, output and guest allocation budgets without partial 
 });
 
 test("session IDs are token-bound, revoked sessions free capacity, restart expires them", async t => {
-  const { dir, server, start, post, run, admin, agent } = await setup(t, { INF8N_MAX_SESSIONS: "2" });
+  const { dir, server, start, post, run, revoke, admin, agent } = await setup(t, { INF8N_MAX_SESSIONS: "2" });
   const other = await (await post("tokens", { role: "agent", grants: [] }, admin)).json();
   const first = await start();
   const second = await start(other.token);
   for (const token of [other.token, admin]) {
     assert.deepEqual(await (await run(first.session_id, "return 1", token)).json(), { error: "SESSION_EXPIRED" });
   }
-  assert.equal((await fetch(server.url + "/api/tokens?id=" + other.id, {
-    method: "DELETE", headers: { authorization: "Bearer " + admin },
-  })).status, 200);
+  await revoke(other.id);
   assert.equal((await run(second.session_id, "", other.token)).status, 401);
   assert.ok((await start()).session_id);
+  const saved = await fetch(server.url + "/api/files?workspace=default&path=note", {
+    method: "PUT", headers: { authorization: "Bearer " + agent }, body: "before restart",
+  });
+  assert.equal(saved.status, 201);
   await server.stop();
   const restarted = await serve(t, dir);
   const expired = await fetch(restarted.url + "/api/run", {
@@ -140,14 +154,26 @@ test("session IDs are token-bound, revoked sessions free capacity, restart expir
     body: JSON.stringify({ session_id: first.session_id, code: "return 1" }),
   });
   assert.deepEqual(await expired.json(), { error: "SESSION_EXPIRED" });
+  const fresh = await fetch(restarted.url + "/api/start", {
+    method: "POST", headers: { authorization: "Bearer " + agent },
+  });
+  assert.equal((await fresh.json()).base_rev, 1);
 });
 
 test("session cap never evicts another session, expired IDs release their slots", async t => {
-  const { post, start, run } = await setup(t, { INF8N_MAX_SESSIONS: "1", INF8N_SESSION_TTL_MS: "500" });
+  // Advance wall time in the CLI subprocess without changing the product TTL.
+  const clock = join(tempDir(t), "clock");
+  writeFileSync(clock, "0");
+  const preload = `import { readFileSync } from "node:fs";
+    const now = Date.now;
+    Date.now = () => now() + Number(readFileSync(${JSON.stringify(clock)}, "utf8"));`;
+  const { post, start, run } = await setup(t, {
+    INF8N_MAX_SESSIONS: "1", NODE_OPTIONS: "--import=data:text/javascript," + encodeURIComponent(preload),
+  });
   const first = await start();
   assert.deepEqual(await (await post("start", {})).json(), { error: "SESSION_LIMIT" });
   assert.equal((await run(first.session_id, "return 1")).status, 200);
-  await new Promise(resolve => setTimeout(resolve, 600));
+  writeFileSync(clock, String(24 * 60 * 60 * 1000));
   assert.deepEqual(await (await run(first.session_id, "")).json(), { error: "SESSION_EXPIRED" });
   assert.notEqual((await start()).session_id, first.session_id);
 });
@@ -188,12 +214,22 @@ test("external deadline stops a CPU loop and a continuous RPC loop, next run suc
 test("CLI start and run use the same token-bound sessions as REST", async t => {
   const { server, agent, run } = await setup(t);
   const env = { INF8N_URL: server.url, INF8N_TOKEN: agent };
+  const local = tempDir(t);
+  const input = join(local, "note.md");
+  writeFileSync(input, "# Example");
+  const pushed = invokeCli(["push", "default", input, "note.md"], env);
+  assert.equal(pushed.status, 0, pushed.stderr);
   const started = invokeCli(["start"], env);
   assert.equal(started.status, 0, started.stderr);
-  const { session_id } = JSON.parse(started.stdout);
+  const { session_id, base_rev } = JSON.parse(started.stdout);
+  assert.equal(base_rev, JSON.parse(pushed.stdout).version);
   const ran = invokeCli(["run", session_id, 'console.log("hi"); return sdk.workspaces().items[0].name'], env);
   assert.equal(ran.status, 0, ran.stderr);
   assert.deepEqual(JSON.parse(ran.stdout), { stdout: "hi\n", result: "default" });
+  const output = join(local, "copy.md");
+  const pulled = invokeCli(["pull", JSON.parse(ran.stdout).result, "note.md", output], env);
+  assert.equal(pulled.status, 0, pulled.stderr);
+  assert.equal(readFileSync(output, "utf8"), "# Example");
   assert.equal((await run(session_id, "return 1")).status, 200);
   const piped = invokeCli(["run", session_id, "-"], env, "return await 42");
   assert.equal(piped.status, 0, piped.stderr);
@@ -217,7 +253,7 @@ test("Linux refuses run when dataDir is not private", { skip: process.platform !
 });
 
 test("revoking a token during a run denies later SDK requests", async t => {
-  const { post, server, start, admin, run } = await setup(t);
+  const { post, revoke, start, admin, run } = await setup(t);
   const grant = { workspace: "default", access: "ro" };
   const reader = await (await post("tokens", { role: "reader", grants: [grant] }, admin)).json();
   const { session_id } = await start(reader.token);
@@ -227,10 +263,7 @@ test("revoking a token during a run denies later SDK requests", async t => {
     return sdk.workspaces();
   `, reader.token);
   await new Promise(resolve => setTimeout(resolve, 250));
-  const revoked = await fetch(server.url + "/api/tokens?id=" + reader.id, {
-    method: "DELETE", headers: { authorization: "Bearer " + admin },
-  });
-  assert.equal(revoked.status, 200);
+  await revoke(reader.id);
   assert.deepEqual(await (await pending).json(), { error: "UNAUTHORIZED" });
 });
 
@@ -270,4 +303,22 @@ test("two guest allocation failures leave the server and subsequent runs alive",
   for (const response of responses) assert.deepEqual(await response.json(), { error: "MEMORY_LIMIT" });
   assert.equal((await fetch(server.url + "/health")).status, 200);
   assert.equal((await run(a.session_id, "return true")).status, 200);
+});
+
+test("deadline also cancels a single delayed SDK request without blocking health", async t => {
+  // Inject slow startup into background Node threads, not the HTTP thread
+  // or guest. No changes to the database or the SDK methods under test.
+  const slow = `import { isMainThread } from 'node:worker_threads';
+    if (!isMainThread) await new Promise(resolve => setTimeout(resolve, 15000));`;
+  const { server, start, run } = await setup(t, {
+    NODE_OPTIONS: "--import=data:text/javascript," + encodeURIComponent(slow),
+  });
+  const session = await start();
+  const began = performance.now();
+  const pending = run(session.session_id, "return sdk.workspaces()");
+  await new Promise(resolve => setTimeout(resolve, 300));
+  assert.equal((await fetch(server.url + "/health", { signal: AbortSignal.timeout(2000) })).status, 200);
+  assert.deepEqual(await (await pending).json(), { error: "TIMEOUT" });
+  assert.ok(performance.now() - began < 14000);
+  assert.equal((await run(session.session_id, "return 42")).status, 200);
 });

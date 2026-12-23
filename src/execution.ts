@@ -1,3 +1,5 @@
+import { once } from "node:events";
+import { Worker } from "node:worker_threads";
 import { spawn } from "node:child_process";
 import { realpathSync, statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -26,17 +28,25 @@ function launch(dataDir: string) {
   throw new ApiError(503, "RUNNER_UNAVAILABLE");
 }
 
-export async function execute(dataDir: string, code: string, signal: AbortSignal, rpc: (request: unknown) => unknown) {
-  const child = launch(dataDir);
+interface RpcOwner {
+  database: string | null;
+  tokenId: number;
+}
+
+export async function execute(dataDir: string, code: string, signal: AbortSignal, owner: RpcOwner) {
   const deadline = performance.now() + timeoutMs;
+  const child = launch(dataDir);
+  const pending = new AbortController();
+  let worker: Worker | undefined;
   let failure: ApiError | undefined;
   function stop(error: ApiError) {
     failure ??= error;
+    pending.abort();
     child.kill("SIGKILL");
   }
   const cancel = () => stop(new ApiError(499, "CANCELLED"));
   signal.addEventListener("abort", cancel, { once: true });
-  const timer = setTimeout(() => stop(new ApiError(408, "TIMEOUT")), timeoutMs);
+  const timer = setTimeout(() => stop(new ApiError(408, "TIMEOUT")), deadline - performance.now());
   const closed = new Promise<void>(resolve => child.once("close", () => resolve()));
   child.once("error", () => stop(new ApiError(503, "RUNNER_UNAVAILABLE")));
   child.stdin.on("error", () => stop(new ApiError(503, "RUNNER_UNAVAILABLE")));
@@ -68,9 +78,19 @@ export async function execute(dataDir: string, code: string, signal: AbortSignal
         const text = payload.toString();
         payload = undefined;
         if (header[0] === kind.request) {
-          const reply = JSON.stringify(rpc(JSON.parse(text)));
-          if (Buffer.byteLength(reply) > rpcLimit) throw new ApiError(413, "RPC_LIMIT");
-          child.stdin.write(frame(kind.reply, reply));
+          if (!worker) {
+            worker = new Worker(new URL("./sdk-worker.ts", import.meta.url), { workerData: owner });
+            worker.on("error", () => stop(new ApiError(503, "SDK_UNAVAILABLE")));
+            worker.on("exit", () => stop(new ApiError(503, "SDK_UNAVAILABLE")));
+          }
+          // Synchronous in the guest, but never block the timer or HTTP on SQLite.
+          worker.postMessage(text);
+          const [response] = await once(worker, "message", { signal: pending.signal });
+          if (failure) throw failure;
+          if (performance.now() >= deadline) throw new ApiError(408, "TIMEOUT");
+          if (response.error) throw new ApiError(response.status, response.error);
+          if (Buffer.byteLength(response.reply) > rpcLimit) throw new ApiError(413, "RPC_LIMIT");
+          child.stdin.write(frame(kind.reply, response.reply));
           continue;
         }
         if (header[0] === kind.result) return JSON.parse(text);
@@ -81,10 +101,13 @@ export async function execute(dataDir: string, code: string, signal: AbortSignal
       }
     }
     throw failure ?? new ApiError(503, "RUNNER_UNAVAILABLE");
+  } catch (error) {
+    throw failure ?? error;
   } finally {
     signal.removeEventListener("abort", cancel);
     clearTimeout(timer);
     child.kill("SIGKILL");
-    await closed;
+    worker?.removeAllListeners("exit");
+    await Promise.all([closed, worker?.terminate()]);
   }
 }

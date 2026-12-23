@@ -2,12 +2,10 @@ import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { authenticate, listWorkspaces } from "./access.ts";
 import { execute } from "./execution.ts";
-import { outputLimit, sourceLimit } from "./protocol.ts";
+import { sourceLimit } from "./protocol.ts";
 import { ApiError, input, object } from "./validation.ts";
 import { headRevision } from "./revisions.ts";
-
-const manual = `Pass session_id and a JavaScript async function body to run. Use return for JSON results; console.log/warn/error go to stdout. Each run has fresh globals. No imports, host APIs or network.
-SDK methods are synchronous. sdk.workspaces({limit:100, offset:0}) returns {items, truncated, nextOffset}; start at offset 0, not after this preview. sdk.help() lists topics. Limits: 10 s, 32 MiB guest, 128 KiB source, 1 MiB output.`;
+import { manual } from "./manual.ts";
 
 type Viewer = ReturnType<typeof authenticate>;
 
@@ -42,26 +40,6 @@ function preview(db: DatabaseSync, user: Viewer, session_id: string, base_rev: n
   return result;
 }
 
-function dispatch(db: DatabaseSync, user: Viewer, request: unknown) {
-  object(request, ["method", "args"]);
-  const { method, args } = request;
-  input(Array.isArray(args) && args.length <= 1);
-  if (method === "help") {
-    if (!args.length) return manual;
-    input(args[0] === "workspaces");
-    return "sdk.workspaces({limit, offset}): visible workspaces ordered by name. Limit 1–500 (default 100). Start at offset 0. Read items and repeat with nextOffset until it is null.";
-  }
-  input(method === "workspaces");
-  const opts = args.length ? args[0] : {};
-  object(opts, ["limit", "offset"]);
-  const { limit = 100, offset = 0 } = opts;
-  input(typeof limit === "number" && Number.isInteger(limit) && limit >= 1 && limit <= 500);
-  input(typeof offset === "number" && Number.isSafeInteger(offset) && offset >= 0);
-  // Leave room for the result envelope so a whole page can be returned directly.
-  const { workspaces: items, ...page } = listWorkspaces(db, user, limit, offset, outputLimit - 128);
-  return { items, ...page };
-}
-
 function budget(name: string, fallback: number) {
   const value = Number(process.env[name] ?? fallback);
   if (!Number.isSafeInteger(value) || value < 1) throw new Error("Invalid " + name);
@@ -70,17 +48,17 @@ function budget(name: string, fallback: number) {
 
 export function codeMode(db: DatabaseSync, dataDir: string) {
   const maxSessions = budget("INF8N_MAX_SESSIONS", 256);
-  const ttl = budget("INF8N_SESSION_TTL_MS", 24 * 60 * 60 * 1000);
+  const ttl = 24 * 60 * 60 * 1000;
   let running = 0;
   const sessions = new Map<string, { tokenId: number; baseRev: number; expires: number; busy: boolean }>();
   const active = db.prepare("SELECT 1 FROM active_tokens WHERE id = ?");
   function sweep() {
-    const now = performance.now();
+    const now = Date.now();
     for (const [id, session] of sessions) {
       if (!session.busy && (session.expires <= now || !active.get(session.tokenId))) sessions.delete(id);
     }
   }
-  const timer = setInterval(sweep, Math.min(ttl, 60_000)).unref();
+  const timer = setInterval(sweep, 60_000).unref();
 
   function start(user: Viewer) {
     sweep();
@@ -88,7 +66,7 @@ export function codeMode(db: DatabaseSync, dataDir: string) {
     const id = randomUUID();
     const baseRev = headRevision(db);
     const result = preview(db, user, id, baseRev);
-    sessions.set(id, { tokenId: user.id, baseRev, expires: performance.now() + ttl, busy: false });
+    sessions.set(id, { tokenId: user.id, baseRev, expires: Date.now() + ttl, busy: false });
     return result;
   }
 
@@ -98,7 +76,7 @@ export function codeMode(db: DatabaseSync, dataDir: string) {
     input(typeof session_id === "string" && typeof code === "string" && code.isWellFormed());
     if (Buffer.byteLength(code) > sourceLimit) throw new ApiError(413, "SOURCE_LIMIT");
     const session = sessions.get(session_id);
-    if (!session || session.tokenId !== user.id || (!session.busy && session.expires <= performance.now())) {
+    if (!session || session.tokenId !== user.id || (!session.busy && session.expires <= Date.now())) {
       throw new ApiError(410, "SESSION_EXPIRED");
     }
     if (session.busy) throw new ApiError(409, "SESSION_BUSY");
@@ -106,14 +84,11 @@ export function codeMode(db: DatabaseSync, dataDir: string) {
     session.busy = true;
     running++;
     try {
-      return await execute(dataDir, code, signal, request => {
-        if (!active.get(user.id)) throw new ApiError(401, "UNAUTHORIZED");
-        return dispatch(db, user, request);
-      });
+      return await execute(dataDir, code, signal, { database: db.location(), tokenId: user.id });
     } finally {
       running--;
       session.busy = false;
-      session.expires = performance.now() + ttl;
+      session.expires = Date.now() + ttl;
       if (!db.isOpen || !active.get(user.id)) sessions.delete(session_id);
     }
   }

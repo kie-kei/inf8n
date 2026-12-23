@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { parseArgs } from "node:util";
+import { readUtf8 } from "./body.ts";
 import { sourceLimit } from "./protocol.ts";
 
 async function download(response: Response, destination: string) {
@@ -44,17 +45,6 @@ async function request(
   return response;
 }
 
-async function stdinSource() {
-  const chunks: Buffer[] = [];
-  let size = 0;
-  for await (const chunk of process.stdin) {
-    size += chunk.length;
-    if (size > sourceLimit) throw new Error("SOURCE_LIMIT");
-    chunks.push(chunk);
-  }
-  return new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks));
-}
-
 export async function remote(command: "start" | "run" | "push" | "pull", args: string[]) {
   if (command === "start" || command === "run") {
     const { positionals, values } = parseArgs({ args, allowPositionals: true, options: auth });
@@ -62,7 +52,8 @@ export async function remote(command: "start" | "run" | "push" | "pull", args: s
     if (command === "start" ? positionals.length : !session_id || positionals.length !== 2) {
       throw new Error("Usage: inf8n start | run SESSION_ID CODE (use - for stdin)");
     }
-    const body = command === "start" ? {} : { session_id, code: source === "-" ? await stdinSource() : source };
+    const code = source === "-" ? await readUtf8(process.stdin, sourceLimit, new Error("SOURCE_LIMIT")) : source;
+    const body = command === "start" ? {} : { session_id, code };
     const response = await request(values, "/api/" + command, {}, {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
     });

@@ -7,6 +7,8 @@ import { blobDirectory, stageBlob } from "./cas.ts";
 import { changeFile, readFile, tree } from "./files.ts";
 import { authenticate, authorize, createWorkspace, listWorkspaces } from "./access.ts";
 import { history, revisionDetails, rollback } from "./history.ts";
+import { readUtf8 } from "./body.ts";
+import { sourceLimit } from "./protocol.ts";
 import { codeMode } from "./sessions.ts";
 import { listRules, replaceRules } from "./rules.ts";
 import { createToken, listTokens, revokeToken } from "./tokens.ts";
@@ -45,16 +47,11 @@ function pagination(params: URLSearchParams) {
 }
 
 async function readJson(req: IncomingMessage, max = 64 * 1024): Promise<unknown> {
-  const chunks: Buffer[] = [];
-  let size = 0;
-  for await (const chunk of req) {
-    size += chunk.length;
-    if (size > max) throw new ApiError(413, "BODY_TOO_LARGE");
-    chunks.push(chunk);
-  }
   try {
-    return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)));
-  } catch {
+    const text = await readUtf8(req, max, new ApiError(413, "BODY_TOO_LARGE"));
+    return JSON.parse(text);
+  } catch (error) {
+    if (error instanceof ApiError) throw error;
     throw new ApiError(400, "INVALID_JSON");
   }
 }
@@ -79,7 +76,9 @@ export function createApi(db: DatabaseSync, dataDir: string) {
       throw new ApiError(403, "FORBIDDEN");
     }
     if (req.method === "POST" && route === "/api/run") {
-      const body = await readJson(req, 6 * 128 * 1024 + 1024);
+      // A single ASCII byte can use six bytes when escaped as a JSON Unicode literal.
+      const envelopeBytes = 1024;
+      const body = await readJson(req, 6 * sourceLimit + envelopeBytes);
       if (res.destroyed) return;
       const controller = new AbortController();
       res.once("close", () => controller.abort());
