@@ -139,9 +139,7 @@ export function createApi(db: DatabaseSync, dataDir: string) {
       return json(res, 200, {revisions, ...page});
     }
     if (req.method === "GET" && route === "/api/workspaces") {
-      const page = listWorkspaces(db, user, ...pagination(params));
-      // Preserve the original single-page response for clients without pagination.
-      return json(res, 200, params.size || page.truncated ? page : { workspaces: page.workspaces });
+      return json(res, 200, listWorkspaces(db, user, ...pagination(params)));
     }
     if (req.method === "DELETE" && route === "/api/tokens") {
       const id = integer(params, "id", 1);

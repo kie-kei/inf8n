@@ -98,6 +98,14 @@ export function digest(token: string) {
   return createHash("sha256").update(token).digest("hex");
 }
 
+// One consistent WAL snapshot without taking a write lock. Discard any
+// temporary overlays built during a read.
+export function readView<T>(db: DatabaseSync, fn: () => T) {
+  db.exec("BEGIN");
+  try { return fn(); }
+  finally { db.exec("ROLLBACK"); }
+}
+
 export function transaction<T>(db: DatabaseSync, fn: () => T): T {
   db.exec("BEGIN IMMEDIATE");
   try {
@@ -120,7 +128,7 @@ export function initialize(dataDir: string) {
   mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(join(dataDir, databaseName), { timeout: 5000 });
   try {
-    db.exec("PRAGMA journal_mode = WAL; BEGIN IMMEDIATE");
+    db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; BEGIN IMMEDIATE");
     // Check under the write lock: concurrent init must never rotate credentials.
     if (db.prepare("SELECT 1 FROM sqlite_schema LIMIT 1").get()) {
       throw new Error("Data directory already initialized or in use");

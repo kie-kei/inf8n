@@ -1,4 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
+import { page } from "./pages.ts";
 import { digest, transaction } from "./storage.ts";
 import { ApiError, input, object } from "./validation.ts";
 
@@ -51,30 +52,25 @@ export function authorize(db: DatabaseSync, token: string | number, workspace: s
   return { workspaceId: access.workspaceId, tokenId: access.tokenId, admin: access.admin };
 }
 
-export function listWorkspaces(db: DatabaseSync, user: ReturnType<typeof authenticate>, limit = 100, offset = 0, bytes = Infinity) {
+export function* workspaceRows(db: DatabaseSync, user: ReturnType<typeof authenticate>, limit = -1, offset = 0) {
   const rows = user.role === "admin"
     ? db.prepare(`
         SELECT name, 'rw' AS access, 1 AS can_publish FROM workspaces
         ORDER BY name LIMIT ? OFFSET ?
-      `).iterate(limit + 1, offset)
+      `).iterate(limit, offset)
     : db.prepare(`
         SELECT w.name, g.access, g.can_publish
         FROM workspace_grants g JOIN workspaces w ON w.id = g.workspace_id
         WHERE g.token_id = ? ORDER BY w.name LIMIT ? OFFSET ?
-      `).iterate(user.id, limit + 1, offset);
-  const workspaces = [];
-  let truncated = false;
+      `).iterate(user.id, limit, offset);
   for (const row of rows) {
-    const item = { name: String(row.name), access: String(row.access), publish: row.can_publish === 1 };
-    if (Number.isFinite(bytes)) bytes -= Buffer.byteLength(JSON.stringify(item)) + 1;
-    if (workspaces.length === limit || bytes < 0) {
-      if (!workspaces.length) throw new ApiError(413, "OUTPUT_LIMIT");
-      truncated = true;
-      break;
-    }
-    workspaces.push(item);
+    yield { name: String(row.name), access: String(row.access), publish: row.can_publish === 1 };
   }
-  return { workspaces, truncated, nextOffset: truncated ? offset + workspaces.length : null };
+}
+
+export function listWorkspaces(db: DatabaseSync, user: ReturnType<typeof authenticate>, limit: number, offset: number) {
+  const {items:workspaces,...pagination} = page(workspaceRows(db,user,limit+1,offset),limit,offset);
+  return {workspaces,...pagination};
 }
 
 export function createWorkspace(db: DatabaseSync, token: string, data: unknown) {

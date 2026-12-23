@@ -20,16 +20,24 @@ function* headers(db: DatabaseSync, user: Viewer, range: { head: number } | { re
     JOIN workspace_grants g ON g.workspace_id = f.workspace_id
     WHERE f.version = r.id AND g.token_id = ?
   )`;
+  // Older SDKs accepted messages as large as an RPC. Keep room for a
+  // worst-case 6x JSON expansion without modifying stored history.
+  const metadata = admin ? `, r.parent AS parentRev, r.token_id AS tokenId, t.role AS authorRole,
+    CASE WHEN octet_length(r.message) > ${outputLimit/8}
+      THEN substr(r.message,1,8192) || '…' ELSE r.message END AS message,
+    octet_length(r.message) > ${outputLimit/8} AS shortened, r.summary` : "";
   const rows = db.prepare(`
     SELECT r.id AS rev, r.created_at AS createdAt
-      ${admin ? ", r.parent AS parentRev, r.token_id AS tokenId, t.role AS authorRole, r.message, r.summary" : ""}
+      ${metadata}
     FROM revisions r
     ${admin ? "JOIN tokens t ON t.id = r.token_id" : ""}
     WHERE r.id ${"rev" in range ? "=" : "<="} ? ${visibility}
     ORDER BY r.id DESC LIMIT ? OFFSET ?
   `).iterate("rev" in range ? range.rev : range.head, ...(admin ? [] : [user.id]), limit, offset);
   for (const row of rows) {
-    yield admin ? { ...row, summary: JSON.parse(String(row.summary)) } : row;
+    if (!admin) { yield row; continue; }
+    const { shortened, ...record } = row;
+    yield { ...record, summary: JSON.parse(String(record.summary)), ...(shortened ? {messageTruncated:true} : {}) };
   }
 }
 

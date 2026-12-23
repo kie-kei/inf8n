@@ -1,20 +1,20 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import { authenticate, listWorkspaces } from "./access.ts";
+import { authenticate, workspaceRows } from "./access.ts";
 import { execute } from "./execution.ts";
 import { sourceLimit } from "./protocol.ts";
 import { ApiError, input, object } from "./validation.ts";
 import { headRevision } from "./revisions.ts";
 import { key, type Entry, type Snapshot } from "./staging.ts";
+import { readView } from "./storage.ts";
 import { manual } from "./manual.ts";
 
 type Viewer = ReturnType<typeof authenticate>;
 
 function preview(db: DatabaseSync, user: Viewer, session_id: string, base_rev: number) {
-  const page = listWorkspaces(db, user);
-  const workspaces: typeof page.workspaces = [];
+  const workspaces: {name:string;access:string;publish:boolean}[] = [];
   const tree: { workspace: string; path: string }[] = [];
-  const result = { session_id, base_rev, manual, workspaces, tree, truncated: page.truncated };
+  const result = { session_id, base_rev, manual, workspaces, tree, truncated: false };
   let remaining = 16384 - Buffer.byteLength(JSON.stringify(result));
   function append<T>(list: T[], item: T) {
     remaining -= Buffer.byteLength(JSON.stringify(item)) + (list.length ? 1 : 0);
@@ -22,7 +22,7 @@ function preview(db: DatabaseSync, user: Viewer, session_id: string, base_rev: n
     else list.push(item);
     return remaining >= 0;
   }
-  for (const ws of page.workspaces) {
+  for (const ws of workspaceRows(db,user)) {
     if (!append(workspaces, ws)) return result;
   }
   const paths = db.prepare(`
@@ -70,8 +70,8 @@ export function codeMode(db: DatabaseSync, dataDir: string) {
     sweep();
     if (sessions.size >= maxSessions) throw new ApiError(429, "SESSION_LIMIT");
     const id = randomUUID();
-    const baseRev = headRevision(db);
-    const result = preview(db, user, id, baseRev);
+    const result = readView(db, () => preview(db, user, id, headRevision(db)));
+    const baseRev = result.base_rev;
     sessions.set(id, { tokenId: user.id, snapshot: { baseRev, changes: new Map() }, reserved: 0, expires: Date.now() + ttl, busy: false });
     return result;
   }

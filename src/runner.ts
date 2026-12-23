@@ -101,53 +101,141 @@ const bootstrap = vm.unwrapResult(vm.evalCode(`
     const at = Function.prototype.call.bind(String.prototype.charCodeAt);
     const asString = String;
     let available = ${remaining};
-    // Count string payloads as JSON walks the graph, before e.g. a repeated
-    // reference expands into a giant string. Check the exact encoded size
-    // (including punctuation, escapes and UTF-8) before crossing the bridge.
-    function encode(value, max, overflow) {
-      let left = max;
-      const text = stringify(value, (key, part) => {
-        if (typeof part === "string") left -= part.length + 2;
+    const isArray = Array.isArray;
+    const {keys, create} = Object;
+    const {apply} = Reflect;
+    const join = Function.prototype.call.bind(Array.prototype.join);
+    const active = new WeakSet();
+    const seen = active.has.bind(active);
+    const enter = active.add.bind(active);
+    const leave = active.delete.bind(active);
+    const boxed = Type => Function.prototype[Symbol.hasInstance].bind(Type);
+    const stringObject = boxed(String), numberObject = boxed(Number);
+    const booleanObject = boxed(Boolean), bigintObject = boxed(BigInt);
+    const bool = Function.prototype.call.bind(Boolean.prototype.valueOf);
+    const Invalid = TypeError;
+
+    // Charge a quoted string without allocating an escaped copy. QuickJS uses
+    // UTF-16 code units; JSON escapes lone surrogates, quotes and controls.
+    function stringBytes(text, left, overflow) {
+      left -= text.length + 2;
+      if (left < 0) overflow();
+      for (let i = 0; i < text.length; i++) {
+        const c = at(text, i);
+        if (c === 34 || c === 92) left--;
+        else if (c < 32) left -= (c >= 8 && c <= 13 && c !== 11) ? 1 : 5;
+        else if (c >= 0xd800 && c <= 0xdfff) {
+          const next = at(text, i+1);
+          if (c <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) { left -= 2; i++; }
+          else left -= 5;
+        } else if (c >= 0x800) left -= 2;
+        else if (c >= 0x80) left--;
         if (left < 0) overflow();
-        return part;
-      }) ?? "null";
-      let bytes = text.length;
-      if (bytes > max) overflow();
-      if (bytes * 3 > max) {
-        for (let i = 0; i < text.length; i++) {
-          const unit = at(text, i);
-          if (unit >= 0xd800 && unit <= 0xdbff) { bytes += 2; i++; }
-          else if (unit >= 0x800) bytes += 2;
-          else if (unit >= 0x80) bytes++;
-          if (bytes > max) overflow();
+      }
+      return left;
+    }
+
+    // QuickJS can exhaust its heap growing one contiguous stringify buffer
+    // before reaching the RPC limit. Keep bounded chunks instead; call user
+    // getters/toJSON only once and let JSON.stringify escape each scalar.
+    function encode(value, max, overflow) {
+      let left = max, chunk = "";
+      const chunks = create(null);
+      chunks.length = 0;
+      function emit(text) {
+        if (left < 0) overflow();
+        chunk += text;
+        if (chunk.length >= 8192) {
+          chunks[chunks.length++] = chunk;
+          chunk = "";
         }
       }
-      return text;
+      function quoted(text) {
+        left = stringBytes(text, left, overflow);
+        emit(stringify(text));
+      }
+      function visit(holder, key, member, comma) {
+        let part = holder[key];
+        if (part !== null && (typeof part === "object" || typeof part === "function" || typeof part === "bigint")) {
+          const convert = part.toJSON;
+          if (typeof convert === "function") part = apply(convert, part, [key]);
+        }
+        if (part !== null && typeof part === "object" && !isArray(part)) {
+          if (stringObject(part)) part = asString(part);
+          else if (numberObject(part)) part = +part;
+          else if (booleanObject(part)) part = bool(part);
+          else if (bigintObject(part)) throw new Invalid();
+        }
+        const type = typeof part;
+        if (type === "undefined" || type === "function" || type === "symbol") {
+          if (member) return false;
+          part = null;
+        }
+        if (comma) { left--; emit(","); }
+        if (member) { left--; quoted(key); emit(":"); }
+        if (typeof part === "string") quoted(part);
+        else if (part === null || typeof part !== "object") {
+          if (typeof part === "bigint") throw new Invalid();
+          const text = stringify(part);
+          left -= text.length;
+          emit(text);
+        } else {
+          if (seen(part)) throw new Invalid();
+          enter(part);
+          try {
+            left -= 2;
+            if (isArray(part)) {
+              emit("[");
+              const length = part.length;
+              for (let i=0; i<length; i++) visit(part, asString(i), false, i>0);
+              emit("]");
+            } else {
+              emit("{");
+              const names = keys(part);
+              let any = false;
+              for (let i=0; i<names.length; i++) {
+                if (visit(part, names[i], true, any)) any = true;
+              }
+              emit("}");
+            }
+          } finally { leave(part); }
+        }
+        return true;
+      }
+      visit({"":value}, "", false, false);
+      if (!chunks.length) return chunk;
+      chunks[chunks.length++] = chunk;
+      return join(chunks, "");
     }
-    const call = (method, args) => parse(rpc(encode({method, args}, ${rpcLimit}, rpc)));
+    // Undefined in an array would become null over JSON. Omit only the
+    // declared optional last argument; never turn extra args into a valid call.
+    const call = (method, args, optionalIndex) => {
+      if (optionalIndex === args.length - 1 && args[optionalIndex] === undefined) args.length--;
+      return parse(rpc(encode({method, args}, ${rpcLimit}, rpc)));
+    };
     globalThis.sdk = Object.freeze({
-      workspaces: (...args) => call("workspaces", args),
-      publish: (...args) => call("publish", args),
-      rollback: (...args) => call("rollback", args),
+      workspaces: (...args) => call("workspaces", args, 0),
+      publish: (...args) => call("publish", args, 2),
+      rollback: (...args) => call("rollback", args, 1),
       readAt: (...args) => call("readAt", args),
-      history: (...args) => call("history", args),
+      history: (...args) => call("history", args, 0),
       outline: (...args) => call("outline", args),
       readLines: (...args) => call("readLines", args),
       readSection: (...args) => call("readSection", args),
-      search: (...args) => call("search", args),
-      ls: (...args) => call("ls", args),
-      tree: (...args) => call("tree", args),
-      diff: (...args) => call("diff", args),
-      status: (...args) => call("status", args),
+      search: (...args) => call("search", args, 1),
+      ls: (...args) => call("ls", args, 3),
+      tree: (...args) => call("tree", args, 3),
+      diff: (...args) => call("diff", args, args.length === 1 ? 0 : 2),
+      status: (...args) => call("status", args, 0),
       discard: (...args) => call("discard", args),
       refresh: (...args) => call("refresh", args),
       readBase64: (...args) => call("readBase64", args),
-      writeBase64: (...args) => call("writeBase64", args),
+      writeBase64: (...args) => call("writeBase64", args, 3),
       append: (...args) => call("append", args),
       delete: (...args) => call("delete", args),
       commit: (...args) => call("commit", args),
-      help: (...args) => call("help", args),
-      read: (...args) => call("read", args),
+      help: (...args) => call("help", args, 0),
+      read: (...args) => call("read", args, 2),
       write: (...args) => call("write", args),
     });
     const print = (...args) => {

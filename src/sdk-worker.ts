@@ -8,13 +8,14 @@ import { diff, status } from "./status.ts";
 import { publish } from "./publications.ts";
 import { commit } from "./commit.ts";
 import { editFile, needsOverlay, resetOverlay } from "./staging.ts";
+import { readView } from "./storage.ts";
 import { search } from "./search.ts";
 import { tree } from "./files.ts";
 import { authenticate, authorize, listWorkspaces } from "./access.ts";
 import { navigate } from "./markdown.ts";
 import { help, manual } from "./manual.ts";
 import { options } from "./pages.ts";
-import { outputLimit, rpcLimit } from "./protocol.ts";
+import { rpcLimit } from "./protocol.ts";
 import { ApiError, filePath, input, object } from "./validation.ts";
 
 const db = new DatabaseSync(workerData.database, { timeout: 5000 });
@@ -57,12 +58,6 @@ port.on("message", (text: string) => {
   }
 });
 
-function readView<T>(fn: () => T) {
-  db.exec("BEGIN");
-  try { return fn(); }
-  finally { db.exec("ROLLBACK"); }
-}
-
 function dispatch(user: ReturnType<typeof authenticate>, method: string, args: unknown[]) {
   if (["outline","readSection","readLines"].includes(method)) {
     return { result: navigate(db,snapshot,user.id,method,args) };
@@ -80,7 +75,7 @@ function dispatch(user: ReturnType<typeof authenticate>, method: string, args: u
   }
   if (method === "search") {
     input(args.length <= 2);
-    return readView(() => ({ result: search(db,user,args[0],args[1],snapshot) }));
+    return readView(db, () => ({ result: search(db,user,args[0],args[1],snapshot) }));
   }
   if (method === "tree" || method === "ls") {
     const [workspace, prefix, requestedDepth, opts] = args;
@@ -89,7 +84,7 @@ function dispatch(user: ReturnType<typeof authenticate>, method: string, args: u
     const depth = requestedDepth ?? (method === "ls" ? 1 : undefined);
     input(depth === undefined || (typeof depth === "number" && Number.isSafeInteger(depth) && depth > 0));
     const { workspaceId } = authorize(db, user.id, workspace, "read");
-    return readView(() => {
+    return readView(db, () => {
       const overlay = needsOverlay(db,snapshot);
       const { files: items, ...rest } = tree(db, workspaceId, {
         ...options(opts), prefix: prefix ? filePath(prefix) : "", depth,
@@ -112,7 +107,7 @@ function dispatch(user: ReturnType<typeof authenticate>, method: string, args: u
   }
   if (method === "status" || method === "diff") {
     input(args.length <= 1);
-    return readView(() => ({ result: status(db,snapshot,user.id,args[0]) }));
+    return readView(db, () => ({ result: status(db,snapshot,user.id,args[0]) }));
   }
   if (method === "publish") {
     input(args.length === 2 || args.length === 3);
@@ -151,6 +146,6 @@ function dispatch(user: ReturnType<typeof authenticate>, method: string, args: u
   }
   input(method === "workspaces");
   const { limit, offset } = options(args[0]);
-  const { workspaces: items, ...page } = listWorkspaces(db, user, limit, offset, outputLimit - 128);
+  const { workspaces: items, ...page } = listWorkspaces(db, user, limit, offset);
   return { result: { items, ...page } };
 }

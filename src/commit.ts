@@ -1,5 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
-import { blobsFor, storeBytes } from "./cas.ts";
+import { blobsFor, storeBytes, syncDirectory } from "./cas.ts";
 import { authorize } from "./access.ts";
 import { checkPathPolicy } from "./rules.ts";
 import { checkPathConflicts, latestFile } from "./files.ts";
@@ -13,6 +13,7 @@ import { ApiError, input } from "./validation.ts";
 export function commit(db: DatabaseSync, snapshot: Snapshot, tokenId: number, message: unknown,
                        beforeCommit: () => void) {
   input(typeof message === "string" && message.trim() && message.isWellFormed() && !message.includes("\0"));
+  if (Buffer.byteLength(message) > 8192) throw new ApiError(413,"MESSAGE_LIMIT");
   if (!snapshot.changes.size) throw new ApiError(409, "NO_CHANGES");
   return transaction(db, () => {
     const entries = snapshot.changes.values();
@@ -36,6 +37,9 @@ export function commit(db: DatabaseSync, snapshot: Snapshot, tokenId: number, me
       const hash = bytes ? storeBytes(blobs, bytes) : null;
       insert.run(workspaceId, path, rev, hash, type, bytes?.length ?? null);
     }
+    // One barrier for the whole revision, even if an interrupted write
+    // left a renamed but not yet synced blob which this batch reused.
+    syncDirectory(blobs);
     applyRevision(db, rev);
     for (const entry of snapshot.changes.values()) {
       if (entry.bytes) checkPathConflicts(db, entry.workspaceId, entry.path);

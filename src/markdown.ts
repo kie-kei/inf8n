@@ -13,9 +13,28 @@ interface Heading {
   size: number;
 }
 
+// Probe only a leading YAML mapping. An unclosed delimiter or a thematic
+// break before regular prose must not hide the rest of the document.
+function frontmatterEnd(lines: Iterable<string>) {
+  let line = 0, mapping = false;
+  for (const raw of lines) {
+    line++;
+    const text = raw.trimEnd();
+    if (line === 1) {
+      if (!/^\uFEFF?---$/.test(text)) return 0;
+    } else if (text === "---" || text === "...") {
+      return mapping ? line : 0;
+    } else if (!mapping && text && !text.startsWith("#")) {
+      if (!/^[^\s:][^:]*:(?:\s|$)/.test(text)) return 0;
+      mapping = true;
+    }
+  }
+  return 0;
+}
+
 // Scan source lines rather than rendered HTML. Offsets refer to the unmodified
 // UTF-8 bytes, including CRLF and the newline immediately before a sibling.
-function outline(lines: Iterable<string>) {
+function outline(lines: Iterable<string>, skip: number) {
   const headings: Heading[] = [];
   const stack: {heading: Heading; start: number}[] = [];
   let previous: { title: string; start: number; line: number } | undefined;
@@ -31,6 +50,7 @@ function outline(lines: Iterable<string>) {
     line++;
     const start = offset;
     offset += Buffer.byteLength(raw) + 1;
+    if (line <= skip) continue;
     const text = raw.replace(/\r$/, "");
     const candidate = previous;
     previous = undefined;
@@ -46,7 +66,9 @@ function outline(lines: Iterable<string>) {
     const heading = /^ {0,3}(#{1,6})(?=[ \t]|$)(.*)$/.exec(text);
     const underline = /^ {0,3}(=+|-+)[ \t]*$/.exec(text);
     if (!heading && !(underline && candidate)) {
-      if (text.trim() && !/^(?: {4}|\t)/.test(text) && !underline) {
+      const block = /^(?: {4}| {0,3}\t)/.test(text) ||
+        /^ {0,3}(?:>|(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$))/.test(text);
+      if (text.trim() && !block && !underline) {
         previous = { title:text.trim(), start, line };
       }
       continue;
@@ -97,7 +119,7 @@ export function navigate(db: DatabaseSync, snapshot: Snapshot, tokenId: number, 
   }
   if (type !== "markdown") throw new ApiError(400,"NOT_MARKDOWN");
   input(method === "outline" ? args.length === 2 : args.length === 3 && isPositiveSafeInteger(from));
-  const headings = outline(fileLines(db,source));
+  const headings = outline(fileLines(db,source),frontmatterEnd(fileLines(db,source)));
   if (method === "outline") return headings;
   const index = headings.findIndex(h => h.id === from);
   const heading = headings[index];

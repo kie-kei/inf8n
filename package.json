@@ -12,6 +12,7 @@
   "scripts": {
     "inf8n": "node src/cli.ts",
     "test": "node --test test/*.test.ts",
+    "test:manual": "node --test test/manual/*.test.ts",
     "test:browser": "node --test test/browser/*.test.ts",
     "test:deploy": "node --test test/deploy/*.test.ts",
     "typecheck": "tsc --noEmit"

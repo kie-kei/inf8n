@@ -1,9 +1,18 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
+import { once } from "node:events";
+import { request } from "node:http";
+import { setTimeout as sleep } from "node:timers/promises";
 import { randomBytes } from "node:crypto";
 import { readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { invokeCli, init, serve, tempDir } from "./harness.ts";
+
+const size = (dir: string): number => readdirSync(dir, { withFileTypes: true })
+  .reduce((n, entry) => {
+    const path = join(dir, entry.name);
+    return n + (entry.isDirectory() ? size(path) : statSync(path).size);
+  }, 0);
 
 async function setup(t: TestContext) {
   const dir = tempDir(t);
@@ -179,11 +188,6 @@ test("CLI push and pull preserve binary data and reject stale edits", async (t) 
 });
 
 test("ten repeated 4 MiB attachments use at least 30 MiB less disk than ten distinct ones", async (t) => {
-  const size = (dir: string): number => readdirSync(dir, { withFileTypes: true })
-    .reduce((n, entry) => {
-      const path = join(dir, entry.name);
-      return n + (entry.isDirectory() ? size(path) : statSync(path).size);
-    }, 0);
   const mib = 1024 * 1024;
   async function growth(repeat: boolean) {
     const { dir, server, file } = await setup(t);
@@ -229,4 +233,36 @@ test("conditional creation compares zero and the latest tombstone, without losin
   assert.equal((await put()).status, 409);
   assert.equal((await file("path", { method: "DELETE" }, 3)).status, 200);
   assert.equal((await put()).status, 201);
+});
+
+test("startup reclaims interrupted uploads but preserves an active transfer and committed bytes",async t=>{
+  const {dir,agentToken,file,server} = await setup(t);
+  const bytes = randomBytes(3*1024*1024);
+  const auth = {authorization:"Bearer "+agentToken};
+  async function partial(url:string,name:string) {
+    const before = size(dir);
+    const upload = request(url+"/api/files?workspace=default&path="+name,{method:"PUT",headers:auth});
+    upload.on("error",()=>{}); // expected disconnect when killing the first server
+    t.after(()=>{upload.destroy()});
+    upload.write(bytes);
+    for(let i=0;i<100 && size(dir)<before+bytes.length;i++) await sleep(20);
+    assert.ok(size(dir)>=before+bytes.length);
+    return upload;
+  }
+  assert.equal((await file("saved",{method:"PUT",body:"saved"})).status,201);
+  const before = size(dir);
+  await partial(server.url,"lost");
+  await server.crash();
+  assert.ok(size(dir)>=before+bytes.length);
+  const second = await serve(t,dir);
+  assert.ok(size(dir)<before+bytes.length/2);
+  const live = await partial(second.url,"live");
+  const third = await serve(t,dir);
+  const response = once(live,"response");
+  live.end();
+  assert.equal((await response)[0].statusCode,201);
+  const read = (path:string)=>fetch(third.url+"/api/files?workspace=default&path="+path,{headers:auth});
+  assert.equal(await (await read("saved")).text(),"saved");
+  assert.equal((await read("lost")).status,404);
+  assert.deepEqual(Buffer.from(await (await read("live")).arrayBuffer()),bytes);
 });

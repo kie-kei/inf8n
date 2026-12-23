@@ -57,7 +57,11 @@ async function serve(t: TestContext, dir: string, env: NodeJS.ProcessEnv = {}) {
   ]);
   const { url } = JSON.parse(line);
   assert.match(url, /^http:\/\/127\.0\.0\.1:\d+$/);
-  return { url, stop };
+  const crash = async () => {
+    child.kill("SIGKILL");
+    await closed;
+  };
+  return { url, stop, crash };
 }
 
 export { cli, tempDir, run, init, serve };

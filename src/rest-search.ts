@@ -18,7 +18,7 @@ interface Response {
 // One lazy read connection for the server. Full-text ranking must not delay
 // health checks, session deadlines or RPC in unrelated runs.
 if (!isMainThread) {
-  const db = new DatabaseSync(workerData.database, { readOnly: true });
+  const db = new DatabaseSync(workerData.database, { readOnly: true, timeout: 5000 });
   parentPort!.on("message", ({ tokenId, query, options }: Request) => {
     try {
       const result = search(db, authenticate(db, tokenId), query, options);
