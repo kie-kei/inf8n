@@ -1,0 +1,21 @@
+services:
+  inf8n:
+    build: .
+    init: true
+    restart: unless-stopped
+    mem_limit: 768m
+    ports:
+      - "127.0.0.1:${INF8N_PORT:-8787}:8787"
+    environment:
+      INF8N_ORIGIN: "${INF8N_ORIGIN:?Set INF8N_ORIGIN to your HTTPS origin}"
+    volumes:
+      - data:/data
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8787/health').then(r=>process.exit(r.ok?0:1))"]
+      interval: 30s
+      start_period: 10s
+      start_interval: 2s
+      timeout: 5s
+      retries: 3
+volumes:
+  data:

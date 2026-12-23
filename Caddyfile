@@ -1,0 +1,3 @@
+{$INF8N_SITE:notes.example.org} {
+	reverse_proxy {$INF8N_UPSTREAM:127.0.0.1:8787}
+}

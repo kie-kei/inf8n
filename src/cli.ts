@@ -49,24 +49,27 @@ async function main() {
     return;
   }
   const { positionals, values } = parseArgs({
-    options: { "data-dir": { type: "string" }, port: { type: "string" } },
+    options: { "data-dir": { type: "string" }, port: { type: "string" }, host: { type: "string" } },
     allowPositionals: true,
   });
   const dir = values["data-dir"];
   const [command] = positionals;
   if (!dir || positionals.length !== 1 || (command !== "init" && command !== "serve")) {
-    throw new Error("Usage: inf8n start | run SESSION_ID CODE | push WS LOCAL PATH | pull WS PATH LOCAL | token create|list|revoke | init|serve --data-dir DIR [--port PORT]");
+    throw new Error("Usage: inf8n start | run SESSION_ID CODE | push WS LOCAL PATH | pull WS PATH LOCAL | token create|list|revoke | init|serve --data-dir DIR [--port PORT] [--host 127.0.0.1|0.0.0.0]");
   }
   if (command === "init") {
+    if (values.host !== undefined) throw new Error("--host is only valid for serve");
     if (values.port !== undefined) throw new Error("--port is only valid for serve");
     console.log(JSON.stringify(initialize(dir)));
     return;
   }
 
+  const host = values.host ?? "127.0.0.1";
+  if (host !== "127.0.0.1" && host !== "0.0.0.0") throw new Error("Invalid host");
   const port = values.port ?? "8787";
   if (!/^\d+$/.test(port) || Number(port) > 65535) throw new Error("Invalid port");
   const server = createApi(openStorage(dir), dir);
-  server.listen(Number(port), "127.0.0.1");
+  server.listen(Number(port), host);
   await once(server, "listening");
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("Expected TCP address");
