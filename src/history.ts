@@ -1,13 +1,19 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { blobsFor } from "./cas.ts";
+import { readFile } from "./files.ts";
 import type { DatabaseSync } from "node:sqlite";
 import { authenticate, authorize } from "./access.ts";
 import { applyRevision, beginRevision, headRevision, requireSnapshot } from "./revisions.ts";
+import { page } from "./pages.ts";
+import { outputLimit, rpcLimit } from "./protocol.ts";
 import { transaction } from "./storage.ts";
-import { ApiError, input, object } from "./validation.ts";
+import { ApiError, filePath, input, object } from "./validation.ts";
 
 type Viewer = ReturnType<typeof authenticate>;
 
 // Never include global messages, parent links or authors in a restricted view.
-function headers(db: DatabaseSync, user: Viewer, range: { head: number } | { rev: number }, limit: number, offset: number) {
+function* headers(db: DatabaseSync, user: Viewer, range: { head: number } | { rev: number }, limit: number, offset: number) {
   const admin = user.role === "admin";
   const visibility = admin ? "" : `AND EXISTS (
     SELECT 1 FROM file_revisions f
@@ -21,14 +27,10 @@ function headers(db: DatabaseSync, user: Viewer, range: { head: number } | { rev
     ${admin ? "JOIN tokens t ON t.id = r.token_id" : ""}
     WHERE r.id ${"rev" in range ? "=" : "<="} ? ${visibility}
     ORDER BY r.id DESC LIMIT ? OFFSET ?
-  `).all("rev" in range ? range.rev : range.head, ...(admin ? [] : [user.id]), limit, offset);
-  return admin ? rows.map(row => ({ ...row, summary: JSON.parse(String(row.summary)) })) : rows;
-}
-
-function page<T>(rows: T[], limit: number, offset: number) {
-  const truncated = rows.length > limit;
-  const items = rows.slice(0, limit);
-  return { items, truncated, nextOffset: truncated ? offset + items.length : null };
+  `).iterate("rev" in range ? range.rev : range.head, ...(admin ? [] : [user.id]), limit, offset);
+  for (const row of rows) {
+    yield admin ? { ...row, summary: JSON.parse(String(row.summary)) } : row;
+  }
 }
 
 export function history(db: DatabaseSync, user: Viewer, limit = 100, offset = 0) {
@@ -39,7 +41,7 @@ export function history(db: DatabaseSync, user: Viewer, limit = 100, offset = 0)
 }
 
 export function revisionDetails(db: DatabaseSync, user: Viewer, rev: number, limit = 100, offset = 0) {
-  const [header] = headers(db, user, { rev }, 1, 0);
+  const [header] = [...headers(db, user, { rev }, 1, 0)];
   if (!header) throw new ApiError(404, "NOT_FOUND");
   const admin = user.role === "admin";
   const rows = db.prepare(`
@@ -48,16 +50,29 @@ export function revisionDetails(db: DatabaseSync, user: Viewer, rev: number, lim
     ${admin ? "" : "JOIN workspace_grants g ON g.workspace_id = w.id AND g.token_id = ?"}
     WHERE f.version = ?
     ORDER BY w.name, f.path LIMIT ? OFFSET ?
-  `).all(...(admin ? [] : [user.id]), rev, limit + 1, offset);
-  const { items: changes, ...pagination } = page(rows, limit, offset);
+  `).iterate(...(admin ? [] : [user.id]), rev, limit + 1, offset);
+  const budget = outputLimit - 256 - Buffer.byteLength(JSON.stringify(header));
+  if (budget < 0) throw new ApiError(413,"OUTPUT_LIMIT");
+  const { items: changes, ...pagination } = page(rows, limit, offset, budget);
   return { ...header, changes, ...pagination };
 }
 
-function isRevision(value: unknown): value is number {
+export function isRevision(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
-export function rollback(db: DatabaseSync, token: string, data: unknown) {
+export function readAt(db: DatabaseSync, tokenId: number, args: unknown[]) {
+  const [workspace,name,rev] = args;
+  input(args.length === 3 && typeof workspace === "string" && typeof name === "string" && isRevision(rev));
+  const {workspaceId} = authorize(db, tokenId, workspace, "read");
+  const {hash,type,version,size} = readFile(db,workspaceId,filePath(name),rev);
+  const bytes = type === "binary" ? 4 * Math.ceil(size / 3) + 128 : size + 2;
+  if (bytes > rpcLimit) throw new ApiError(413,"RPC_LIMIT");
+  const buffer = readFileSync(join(blobsFor(db),hash));
+  return type === "binary" ? {type,version,size,base64:buffer.toString("base64")} : buffer.toString();
+}
+
+export function rollback(db: DatabaseSync, token: string | number, data: unknown, beforeCommit?: () => void) {
   object(data, ["targetRev", "expectedHead", "workspace"]);
   const { targetRev, expectedHead, workspace } = data;
   input(isRevision(targetRev) && isRevision(expectedHead));
@@ -93,6 +108,7 @@ export function rollback(db: DatabaseSync, token: string, data: unknown) {
     `).run({ $rev: rev, $target: targetRev, $scope: scope });
     if (!delta.changes) throw new ApiError(409, "NO_CHANGES");
     applyRevision(db, rev);
+    beforeCommit?.();
     return { rev, changed: Number(delta.changes) };
   });
 }

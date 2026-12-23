@@ -2,6 +2,7 @@
 // One connection per active run, opened lazily.
 import { DatabaseSync } from "node:sqlite";
 import { parentPort, workerData } from "node:worker_threads";
+import { history, isRevision, readAt, revisionDetails, rollback } from "./history.ts";
 import { headRevision } from "./revisions.ts";
 import { diff, status } from "./status.ts";
 import { commit } from "./commit.ts";
@@ -52,6 +53,19 @@ function dispatch(user: ReturnType<typeof authenticate>, method: string, args: u
   if (["outline","readSection","readLines"].includes(method)) {
     return { result: navigate(db,snapshot,user.id,method,args) };
   }
+  if (method === "readAt") return { result: readAt(db,user.id,args) };
+  if (method === "history") {
+    input(args.length <= 1);
+    const {limit,offset,data} = options(args[0],["rev"]);
+    const rev = data.rev;
+    if (rev !== undefined) {
+      input(isRevision(rev));
+      const {changes:items,...rest} = revisionDetails(db,user,rev,limit,offset);
+      return { result: {items, ...rest} };
+    }
+    const {revisions:items,...rest} = history(db,user,limit,offset);
+    return { result: {items, ...rest} };
+  }
   if (method === "search") {
     input(args.length <= 2);
     return readView(() => ({ result: search(db,user,args[0],args[1],snapshot) }));
@@ -88,9 +102,21 @@ function dispatch(user: ReturnType<typeof authenticate>, method: string, args: u
     input(args.length <= 1);
     return readView(() => ({ result: status(db,snapshot,user.id,args[0]) }));
   }
-  if (method === "commit") {
-    input(args.length === 1);
-    const result = commit(db, snapshot, user.id, args[0], beforeCommit);
+  if (method === "commit" || method === "rollback") {
+    let result;
+    if (method === "commit") {
+      input(args.length === 1);
+      result = commit(db, snapshot, user.id, args[0], beforeCommit);
+    } else {
+      if (user.role !== "admin") throw new ApiError(403,"FORBIDDEN");
+      if (snapshot.changes.size) throw new ApiError(409,"STAGING_NOT_EMPTY");
+      input(args.length === 1 || args.length === 2);
+      const opts = args.length === 1 ? {} : args[1];
+      object(opts, ["workspace"]);
+      result = rollback(db, user.id, {
+        targetRev: args[0], expectedHead: snapshot.baseRev, workspace: opts.workspace,
+      }, beforeCommit);
+    }
     snapshot.baseRev = result.rev;
     snapshot.changes.clear();
     resetOverlay(db, snapshot);

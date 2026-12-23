@@ -127,6 +127,9 @@ const bootstrap = vm.unwrapResult(vm.evalCode(`
     const call = (method, args) => parse(rpc(encode({method, args}, ${rpcLimit}, rpc)));
     globalThis.sdk = Object.freeze({
       workspaces: (...args) => call("workspaces", args),
+      rollback: (...args) => call("rollback", args),
+      readAt: (...args) => call("readAt", args),
+      history: (...args) => call("history", args),
       outline: (...args) => call("outline", args),
       readLines: (...args) => call("readLines", args),
       readSection: (...args) => call("readSection", args),
