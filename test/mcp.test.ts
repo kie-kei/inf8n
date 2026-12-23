@@ -1,0 +1,74 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { sdkServer } from "./sdk-harness.ts";
+
+const version = "2025-11-25";
+const initialize = { jsonrpc:"2.0",id:1,method:"initialize",params:{
+  protocolVersion:"2024-11-05", capabilities:{}, clientInfo:{name:"test",version:"1"}
+}};
+const headers = { "content-type":"application/json", accept:"application/json, text/event-stream" };
+
+test("MCP negotiates JSON, validates origin, bearer and version, accepts notifications without SSE", async t => {
+  const {url,agent} = await sdkServer(t);
+  const target = url + "/mcp";
+  const auth = { ...headers, authorization:"Bearer "+agent };
+  function post(body: unknown, extra: Record<string,string> = {}) {
+    return fetch(target,{method:"POST",headers:{...auth,...extra},body:JSON.stringify(body)});
+  }
+  assert.equal((await fetch(target,{method:"POST",headers,body:JSON.stringify(initialize)})).status,401);
+  assert.equal((await post(initialize,{authorization:"Bearer unknown"})).status,401);
+  assert.equal((await post(initialize,{origin:"https://invalid.example"})).status,403);
+  assert.equal((await post(initialize,{origin:"null"})).status,403);
+  assert.equal((await fetch(target,{headers:auth})).status,405);
+  const response = await post(initialize,{origin:url});
+  assert.equal(response.status,200);
+  assert.equal(response.headers.get("mcp-session-id"),null);
+  const body = await response.json();
+  assert.equal(body.result.protocolVersion,version);
+  assert.deepEqual(body.result.capabilities,{tools:{}});
+  assert.equal(body.id,1);
+  const note = {jsonrpc:"2.0",method:"notifications/initialized"};
+  const accepted = await post(note,{"mcp-protocol-version":version});
+  assert.equal(accepted.status,202);
+  assert.equal(await accepted.text(),"");
+  assert.equal((await post(note,{"mcp-protocol-version":"bad"})).status,400);
+  const unknown = await post({jsonrpc:"2.0",id:"x",method:"unknown"},{"mcp-protocol-version":version});
+  assert.equal((await unknown.json()).error.code,-32601);
+});
+
+test("official MCP client discovers exactly two tools and commits and reads through shared sessions", async t => {
+  const {url,agent,admin,start} = await sdkServer(t);
+  const connect = async (token: string) => {
+    const client = new Client({name:"inf8n-test",version:"1"});
+    t.after(() => client.close());
+    await client.connect(new StreamableHTTPClientTransport(new URL(url+"/mcp"), {
+      requestInit:{headers:{Authorization:"Bearer "+token}},
+    }));
+    return client;
+  };
+  const client = await connect(agent);
+  const { tools } = await client.listTools();
+  assert.deepEqual(tools.map(tool => tool.name),["inf8n_start","inf8n_run"]);
+  async function call(name: string,args: Record<string,unknown>,isError = false) {
+    const response = await client.callTool({name,arguments:args});
+    assert.equal(!!response.isError,isError,JSON.stringify(response));
+    const [item] = response.content as {type:string;text:string}[];
+    assert.equal(item?.type,"text");
+    return JSON.parse(item!.text);
+  }
+  const first = await call("inf8n_start",{});
+  const run = (session_id:string,code:string,error=false) => call("inf8n_run",{session_id,code},error);
+  assert.match((await run(first.session_id,"return sdk.help()")).result,/workspaces/);
+  const saved = await run(first.session_id,'sdk.write("default","a.md","shared");return sdk.commit("MCP")');
+  assert.equal(saved.result.rev,1);
+  const next = await call("inf8n_start",{});
+  assert.equal(next.base_rev,1);
+  assert.equal((await run(next.session_id,'return sdk.read("default","a.md")')).result,"shared");
+  const owner = await start(admin);
+  assert.equal((await run(owner.session_id,"return 1",true)).error,"SESSION_EXPIRED");
+  const rest = await start(agent);
+  assert.equal((await run(rest.session_id,'return sdk.read("default","a.md")')).result,"shared");
+  await assert.rejects(client.callTool({name:"other",arguments:{}}),/Unknown tool/);
+});

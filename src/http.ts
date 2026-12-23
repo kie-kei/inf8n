@@ -7,7 +7,8 @@ import { blobDirectory, stageBlob } from "./cas.ts";
 import { changeFile, readFile, tree } from "./files.ts";
 import { authenticate, authorize, createWorkspace, listWorkspaces } from "./access.ts";
 import { history, revisionDetails, rollback } from "./history.ts";
-import { readUtf8 } from "./body.ts";
+import { readJson } from "./body.ts";
+import { mcp } from "./mcp.ts";
 import { sourceLimit } from "./protocol.ts";
 import { codeMode } from "./sessions.ts";
 import { listRules, replaceRules } from "./rules.ts";
@@ -46,14 +47,11 @@ function pagination(params: URLSearchParams) {
   return [integer(params, "limit", 1, 500) ?? 100, integer(params, "offset", 0) ?? 0] as const;
 }
 
-async function readJson(req: IncomingMessage, max = 64 * 1024): Promise<unknown> {
-  try {
-    const text = await readUtf8(req, max, new ApiError(413, "BODY_TOO_LARGE"));
-    return JSON.parse(text);
-  } catch (error) {
-    if (error instanceof ApiError) throw error;
-    throw new ApiError(400, "INVALID_JSON");
-  }
+function disconnect(res: ServerResponse) {
+  if (res.destroyed) throw new ApiError(499,"CANCELLED");
+  const controller = new AbortController();
+  res.once("close", () => controller.abort());
+  return controller.signal;
 }
 
 function json(res: ServerResponse, status: number, value: unknown) {
@@ -70,6 +68,18 @@ export function createApi(db: DatabaseSync, dataDir: string) {
     const token = /^Bearer +(\S+)$/i.exec(req.headers.authorization ?? "")?.[1];
     if (!token) throw new ApiError(401, "UNAUTHORIZED");
     const user = authenticate(db, token);
+    if (route === "/mcp") {
+      const result = await mcp(req, res, async (method, args) => {
+        const owner = authenticate(db, token);
+        if (method === "inf8n_start") return sessions.start(owner);
+        return sessions.run(owner, args, disconnect(res));
+      });
+      if (result === undefined) {
+        res.writeHead(202);
+        return res.end();
+      }
+      return json(res, 200, result);
+    }
     const params = parseQuery(query.join("?"));
     if ((route === "/api/tokens" || route === "/api/rules" || route === "/api/rollback" ||
         (route === "/api/workspaces" && req.method === "POST")) && user.role !== "admin") {
@@ -79,10 +89,7 @@ export function createApi(db: DatabaseSync, dataDir: string) {
       // A single ASCII byte can use six bytes when escaped as a JSON Unicode literal.
       const envelopeBytes = 1024;
       const body = await readJson(req, 6 * sourceLimit + envelopeBytes);
-      if (res.destroyed) return;
-      const controller = new AbortController();
-      res.once("close", () => controller.abort());
-      return json(res, 200, await sessions.run(authenticate(db, token), body, controller.signal));
+      return json(res, 200, await sessions.run(authenticate(db, token), body, disconnect(res)));
     }
     if (req.method === "POST" && route === "/api/start") {
       return json(res, 200, sessions.start(user));

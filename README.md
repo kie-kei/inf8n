@@ -86,6 +86,25 @@ unset INF8N_TOKEN
 
 `exact` действует на один путь, `subtree` — на сам путь и потомков по сегментам (не на `sources-old`). Для не-admin `protected` запрещает любые изменения, `append-only` позволяет только создавать новые файлы, включая бинарные. При пересечении побеждает `protected`. Правила не дают дополнительных прав и не запрещают чтение. Неверный набор отклоняется целиком; `{"rules":[]}` снимает все правила данного workspace.
 
+## MCP
+
+Streamable HTTP: `POST /mcp`, ревизия `2025-11-25`, только JSON без SSE. Инструменты: `inf8n_start` (пустой объект) и `inf8n_run` (`session_id`, `code`). ID из результата start принадлежит токену, не транспорту: сессию можно продолжить через REST или CLI. Ошибка выполнения инструмента приходит как `isError: true`, недействительный токен — HTTP 401.
+
+Укажите в клиенте URL `http://127.0.0.1:8787/mcp` и заголовок `Authorization: Bearer …` из менеджера секретов или окружения. Если клиент отправляет Origin, по умолчанию принимается только `http://127.0.0.1:PORT` сервера. Для прокси задайте на сервере `INF8N_ORIGIN` равным точному origin, например `https://notes.example.org`, без завершающего слеша.
+
+Пример из корня проекта после npm ci (официальный SDK нужен только для тестов/примера). Сначала задайте `INF8N_URL` и `INF8N_TOKEN` через окружение, как в примере CLI ниже; не записывайте секрет в репозиторий.
+
+```js
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+const client = new Client({ name: "local-agent", version: "1" });
+await client.connect(new StreamableHTTPClientTransport(new URL("/mcp", process.env.INF8N_URL), {
+  requestInit: { headers: { Authorization: "Bearer " + process.env.INF8N_TOKEN } }
+}));
+console.log(await client.callTool({ name: "inf8n_start", arguments: {} }));
+await client.close();
+```
+
 ## Code Mode
 
 `start` создаёт сессию в памяти сервера. Сохраните её `session_id` и передавайте с тем же токеном в `run`. Пример (Bash, сервер на порту 8787):
