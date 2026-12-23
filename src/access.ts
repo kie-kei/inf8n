@@ -32,12 +32,13 @@ function workspaceAccess(db: DatabaseSync, token: string | number, workspace: st
   `).get(workspace, typeof token === "number" ? token : digest(token));
   if (!grant) return null;
   const admin = grant.role === "admin";
+  const agentCanWrite = grant.role === "agent" && grant.access === "rw";
   return {
     tokenId: Number(grant.tokenId),
     workspaceId: grant.workspaceId && (admin || grant.access) ? Number(grant.workspaceId) : null,
     admin,
-    publish: admin || (grant.role === "agent" && grant.access === "rw" && grant.can_publish === 1),
-    writable: admin || (grant.role === "agent" && grant.access === "rw"),
+    publish: admin || (agentCanWrite && grant.can_publish === 1),
+    writable: admin || agentCanWrite,
   };
 }
 

@@ -13,6 +13,13 @@ function render(source: string, privateView: boolean) {
   function group(parts: Token[]): string {
     return parts.map(part => html(part as MarkedToken)).join("");
   }
+  function alt(parts: Token[]): string {
+    return parts.map(part => {
+      const t = part as MarkedToken;
+      if ("tokens" in t && t.tokens) return alt(t.tokens);
+      return "text" in t && t.type !== "html" ? escape(t.text) : "";
+    }).join("");
+  }
   function cells(row: Tokens.TableCell[], tag: "th" | "td") {
     return "<tr>" + row.map(cell => "<"+tag+">" + group(cell.tokens) + "</"+tag+">").join("") + "</tr>";
   }
@@ -33,7 +40,7 @@ function render(source: string, privateView: boolean) {
       case "table": return "<table>"+cells(t.header,"th")+t.rows.map(row => cells(row,"td")).join("")+"</table>";
       case "image":
         return privateView && !/^(?:[a-z][a-z\d+.\-]*:|\/\/)/i.test(t.href)
-          ? '<img data-local="'+escape(t.href)+'" alt="'+escape(t.text)+'">' : escape(t.text);
+          ? '<img data-local="'+escape(t.href)+'" alt="'+alt(t.tokens)+'">' : alt(t.tokens);
       case "link": {
         const label = group(t.tokens);
         if (!/^https:\/\//i.test(t.href) || !URL.canParse(t.href)) return label;

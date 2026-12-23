@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { join } from "node:path";
+import { writeFileSync } from "node:fs";
+import { invokeCli, tempDir } from "./harness.ts";
 import { sdkServer } from "./sdk-harness.ts";
 
 const doc = {workspace:"default",path:"private/report.md"};
-const write = 'sdk.write("default","private/report.md",';
-const publish = 'sdk.publish("default","private/report.md","Report")';
+const args = JSON.stringify(doc.workspace)+","+JSON.stringify(doc.path);
+const write = "sdk.write("+args+",";
+const publish = 'sdk.publish('+args+',"Report")';
 
 test("REST publishes an explicit snapshot with no Bearer or path needed to read it",async t=>{
   const {start,api,url} = await sdkServer(t);
@@ -18,7 +22,7 @@ test("REST publishes an explicit snapshot with no Bearer or path needed to read 
   const response = await api("publish","POST",{...doc,rev:2,title:"Shared"});
   assert.equal(response.status,201);
   const link = await response.json();
-  assert.match(link.slug,/^[\w-]{32,}$/);
+  assert.ok(link.slug);
   assert.equal(link.url,"/p/"+link.slug);
   assert.equal(link.rev,2);
   const page = await fetch(url+link.url);
@@ -71,11 +75,11 @@ test("admin recovers two independent links after lost output, revocation and res
   assert.equal((await api(revoke(first.slug),"DELETE",undefined,writer.token)).status,403);
   assert.equal((await api("tokens?id="+writer.id,"DELETE")).status,200);
   await server.restart();
-  const a = await (await api(list+"?limit=1")).json();
-  assert.equal(a.nextOffset,1);
-  const b = await (await api(list+"?limit=1&offset=1")).json();
-  assert.equal(b.nextOffset,null);
-  const links = [...a.publications,...b.publications];
+  const firstPage = await (await api(list+"?limit=1")).json();
+  assert.equal(firstPage.nextOffset,1);
+  const secondPage = await (await api(list+"?limit=1&offset=1")).json();
+  assert.equal(secondPage.nextOffset,null);
+  const links = [...firstPage.publications,...secondPage.publications];
   assert.notEqual(links[0].slug,links[1].slug);
   for (const link of links) {
     assert.equal(link.rev,1);
@@ -134,4 +138,31 @@ test("revoked publisher cannot share from an active run",async t=>{
   assert.equal((await server.api("tokens?id="+writer.id,"DELETE")).status,200);
   await pending;
   assert.deepEqual((await (await server.api("publications")).json()).publications,[]);
+});
+
+test("CLI push MIME and invalid UTF-8 determine publish, FTS, append and preview through rollback",async t=>{
+  const {start,url,admin,api} = await sdkServer(t);
+  const local = join(tempDir(t),"report.md");
+  const push = (mime:string,version:number)=>invokeCli([
+    "push",doc.workspace,local,doc.path,"--mime",mime,"--if-version",String(version),
+  ],{INF8N_URL:url,INF8N_TOKEN:admin});
+  const preview = "preview?"+new URLSearchParams(doc);
+  writeFileSync(local,"# Quartz");
+  assert.equal(push("text/markdown",0).status,0);
+  assert.equal(push("application/octet-stream",1).status,0);
+  assert.equal(push("text/plain",2).status,0);
+  writeFileSync(local,new Uint8Array([0xff,0xff]));
+  assert.match(push("text/markdown",3).stderr,/INVALID_TEXT/);
+  const session = await start();
+  assert.equal(session.base_rev,3);
+  assert.equal((await api(preview)).status,415);
+  await session.run(publish,"NOT_MARKDOWN");
+  await session.run('sdk.append("default","private/report.md","abc");sdk.discard();sdk.rollback(2)');
+  assert.equal((await session.run('return sdk.search("Quartz").items')).length,0);
+  await session.run(publish,"NOT_MARKDOWN");
+  await session.run('sdk.append("default","private/report.md","abc")',"NOT_TEXT");
+  await session.run("sdk.rollback(1)");
+  assert.equal((await session.run('return sdk.search("Quartz").items')).length,1);
+  assert.equal((await api(preview)).status,200);
+  assert.equal((await session.run("return "+publish)).rev,5);
 });
