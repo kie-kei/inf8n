@@ -3,7 +3,7 @@ SDK methods are synchronous. sdk.workspaces({limit:100, offset:0}) returns {item
 Read a snapshot plus your staging. Methods on sdk:
 tree(ws,prefix?,depth?,opts?), ls (depth 1), search(query,{workspace?,prefix?,limit?,offset?}); suffix * for prefix matches.
 read(ws,path) for text, readBase64 for bytes. readLines(ws,path,start,end) is 1-based inclusive. For Markdown, outline(ws,path) then readSection(ws,path,id).
-Stage with write(ws,path,text), writeBase64(ws,path,b64,mime?), append(ws,path,text), delete(ws,path). Inspect status(opts), diff(opts), diff(ws,path,opts). Commit atomically via sdk.commit(message). Errors revert this run since the last commit except OCC_CONFLICT: collect status({conflictsOnly:true}) and diff before discard(), refresh() and retry.
+Stage with write(ws,path,text), writeBase64(ws,path,b64,mime?), append(ws,path,text), delete(ws,path). Inspect status(opts), diff(opts), diff(ws,path,opts). Commit atomically via sdk.commit(message). Errors revert this run to its start or latest successful commit/rollback. Only OCC_CONFLICT on commit keeps the attempted edits: collect status({conflictsOnly:true}) and diff before discard(), refresh() and retry.
 history(opts) lists committed revisions newest first; history({rev}) lists visible changes. readAt(ws,path,rev) ignores staging. Admin rollback(rev,{workspace?}) needs empty staging and current base_rev. Omit options to restore ALL workspaces. Reopen expired sessions with start; check history before retrying lost responses.
 sdk.help(topic) topics: workspaces, tree, search, outline, files, commit, history, rollback. Limits: 10 s, 32 MiB guest, 128 KiB source, 1 MiB output.`;
 

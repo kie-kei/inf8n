@@ -36,8 +36,7 @@ function* headers(db: DatabaseSync, user: Viewer, range: { head: number } | { re
 export function history(db: DatabaseSync, user: Viewer, limit = 100, offset = 0) {
   const headRev = headRevision(db);
   const rows = headers(db, user, { head: headRev }, limit + 1, offset);
-  const { items: revisions, ...pagination } = page(rows, limit, offset);
-  return { ...(user.role === "admin" ? { headRev } : {}), revisions, ...pagination };
+  return { ...(user.role === "admin" ? { headRev } : {}), ...page(rows, limit, offset) };
 }
 
 export function revisionDetails(db: DatabaseSync, user: Viewer, rev: number, limit = 100, offset = 0) {
@@ -53,8 +52,7 @@ export function revisionDetails(db: DatabaseSync, user: Viewer, rev: number, lim
   `).iterate(...(admin ? [] : [user.id]), rev, limit + 1, offset);
   const budget = outputLimit - 256 - Buffer.byteLength(JSON.stringify(header));
   if (budget < 0) throw new ApiError(413,"OUTPUT_LIMIT");
-  const { items: changes, ...pagination } = page(rows, limit, offset, budget);
-  return { ...header, changes, ...pagination };
+  return { ...header, ...page(rows, limit, offset, budget) };
 }
 
 export function isRevision(value: unknown): value is number {

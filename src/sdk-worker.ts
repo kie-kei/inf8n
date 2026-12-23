@@ -25,6 +25,18 @@ function beforeCommit() {
     throw new ApiError(408, "TIMEOUT");
   }
 }
+// Text loaded from CAS can fit as UTF-8 but overflow the RPC envelope once
+// quotes, backslashes and control characters are escaped by JSON.stringify.
+function checkTextSize(value: string) {
+  let size = Buffer.byteLength(value) + 2;
+  for (let i = 0; i < value.length && size <= rpcLimit; i++) {
+    const byte = value.charCodeAt(i);
+    if (byte === 34 || byte === 92) size++;
+    else if (byte < 32) size += [8,9,10,12,13].includes(byte) ? 1 : 5;
+  }
+  if (size > rpcLimit) throw new ApiError(413,"RPC_LIMIT");
+}
+
 const port = parentPort!;
 const snapshot = workerData.snapshot;
 port.on("message", (text: string) => {
@@ -34,6 +46,7 @@ port.on("message", (text: string) => {
     object(request, ["method", "args"]);
     input(typeof request.method === "string" && Array.isArray(request.args));
     const { result, ...update } = dispatch(user, request.method, request.args);
+    if (typeof result === "string") checkTextSize(result);
     const reply = JSON.stringify(result);
     if (Buffer.byteLength(reply) > rpcLimit) throw new ApiError(413, "RPC_LIMIT");
     port.postMessage({ reply, ...update });
@@ -60,11 +73,9 @@ function dispatch(user: ReturnType<typeof authenticate>, method: string, args: u
     const rev = data.rev;
     if (rev !== undefined) {
       input(isRevision(rev));
-      const {changes:items,...rest} = revisionDetails(db,user,rev,limit,offset);
-      return { result: {items, ...rest} };
+      return { result: revisionDetails(db,user,rev,limit,offset) };
     }
-    const {revisions:items,...rest} = history(db,user,limit,offset);
-    return { result: {items, ...rest} };
+    return { result: history(db,user,limit,offset) };
   }
   if (method === "search") {
     input(args.length <= 2);

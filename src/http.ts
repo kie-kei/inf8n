@@ -105,8 +105,8 @@ export function createApi(db: DatabaseSync, dataDir: string) {
     if (req.method === "GET" && revision) {
       const rev = Number(revision[1]);
       if (!Number.isSafeInteger(rev)) throw new ApiError(400, "INVALID_PARAMETER");
-      const details = revisionDetails(db, user, rev, ...pagination(params));
-      return json(res, 200, details);
+      const {items: changes, ...details} = revisionDetails(db, user, rev, ...pagination(params));
+      return json(res, 200, {changes, ...details});
     }
     if (req.method === "GET" && route === "/api/search") {
       const [limit,offset] = pagination(params);
@@ -117,8 +117,8 @@ export function createApi(db: DatabaseSync, dataDir: string) {
       return json(res,200,{results,...rest});
     }
     if (req.method === "GET" && route === "/api/history") {
-      const page = history(db, user, ...pagination(params));
-      return json(res, 200, page);
+      const {items: revisions, ...page} = history(db, user, ...pagination(params));
+      return json(res, 200, {revisions, ...page});
     }
     if (req.method === "GET" && route === "/api/workspaces") {
       const page = listWorkspaces(db, user, ...pagination(params));
