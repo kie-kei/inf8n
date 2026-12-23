@@ -326,4 +326,4 @@ docker run --rm --memory=768m -w /app \
   node:24-bookworm-slim npm test
 ```
 
-Тесты запускают CLI и реальный HTTP-сервер в отдельных процессах с временными каталогами. [Спецификация](.scratch/personal-os-server/spec.md) · [Тикеты](.scratch/personal-os-server/issues/)
+Тесты запускают CLI и реальный HTTP-сервер в отдельных процессах с временными каталогами. [Спецификация (#14)](https://github.com/kie-kei/inf8n/issues/14) · [Тикеты (GitHub Issues)](https://github.com/kie-kei/inf8n/issues)
