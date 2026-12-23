@@ -5,6 +5,7 @@ import { parentPort, workerData } from "node:worker_threads";
 import { history, isRevision, readAt, revisionDetails, rollback } from "./history.ts";
 import { headRevision } from "./revisions.ts";
 import { diff, status } from "./status.ts";
+import { publish } from "./publications.ts";
 import { commit } from "./commit.ts";
 import { editFile, needsOverlay, resetOverlay } from "./staging.ts";
 import { search } from "./search.ts";
@@ -112,6 +113,12 @@ function dispatch(user: ReturnType<typeof authenticate>, method: string, args: u
   if (method === "status" || method === "diff") {
     input(args.length <= 1);
     return readView(() => ({ result: status(db,snapshot,user.id,args[0]) }));
+  }
+  if (method === "publish") {
+    input(args.length === 2 || args.length === 3);
+    const [workspace,path,title] = args;
+    const data = {workspace,path,title,rev:snapshot.baseRev};
+    return {result:publish(db,user.id,data,{snapshot,beforeCommit})};
   }
   if (method === "commit" || method === "rollback") {
     let result;

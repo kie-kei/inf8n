@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { ApiError } from "./validation.ts";
 import { marked, type MarkedToken, type Token, type Tokens } from "marked";
 
-function escape(text: string) {
+export function escape(text: string) {
   return text.replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;").replaceAll('"',"&quot;");
 }
 

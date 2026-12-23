@@ -1,3 +1,26 @@
+import type { ServerResponse } from "node:http";
+import { escape, renderFile } from "./render.ts";
+
+export async function showPage(res: ServerResponse, file: string, title: string) {
+  const html = await renderFile(file,false);
+  res.writeHead(200,{
+    "Content-Type":"text/html; charset=utf-8",
+    "Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+    "Referrer-Policy":"no-referrer",
+    "X-Content-Type-Options":"nosniff",
+    "X-Robots-Tag":"noindex, nofollow, noarchive",
+  });
+  res.end(`<!doctype html><html><head><meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${escape(title)}</title>
+<style>${readerStyles}
+body{margin:0 auto;padding:clamp(24px,6vw,80px) 6%;max-width:740px}
+header{border-bottom:1px solid #dfe4df;margin-bottom:36px;padding-bottom:16px;
+color:#47685f;font:500 15px system-ui,sans-serif;overflow-wrap:anywhere}
+</style></head>
+<body><header>${escape(title)}</header><article class="reader">${html}</article></body></html>`);
+}
+
 export const readerStyles = `
 .reader{font:17px/1.75 system-ui,sans-serif;color:#293635;overflow-wrap:anywhere}
 .reader h1,.reader h2,.reader h3{font-family:Georgia,serif;letter-spacing:-.02em;line-height:1.25;color:#142d2b}

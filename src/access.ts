@@ -24,7 +24,7 @@ export function adminWrite<T>(db: DatabaseSync, token: string, fn: () => T) {
 
 function workspaceAccess(db: DatabaseSync, token: string | number, workspace: string) {
   const grant = db.prepare(`
-    SELECT t.id AS tokenId, w.id AS workspaceId, t.role, g.access
+    SELECT t.id AS tokenId, w.id AS workspaceId, t.role, g.access, g.can_publish
     FROM active_tokens t
     LEFT JOIN workspaces w ON w.name = ?
     LEFT JOIN workspace_grants g ON g.workspace_id = w.id AND g.token_id = t.id
@@ -36,14 +36,16 @@ function workspaceAccess(db: DatabaseSync, token: string | number, workspace: st
     tokenId: Number(grant.tokenId),
     workspaceId: grant.workspaceId && (admin || grant.access) ? Number(grant.workspaceId) : null,
     admin,
+    publish: admin || (grant.role === "agent" && grant.access === "rw" && grant.can_publish === 1),
     writable: admin || (grant.role === "agent" && grant.access === "rw"),
   };
 }
 
-export function authorize(db: DatabaseSync, token: string | number, workspace: string, action: "read" | "write") {
+export function authorize(db: DatabaseSync, token: string | number, workspace: string, action: "read" | "write" | "publish") {
   const access = workspaceAccess(db, token, workspace);
   if (!access) throw new ApiError(401, "UNAUTHORIZED");
   if (!access.workspaceId) throw new ApiError(404, "NOT_FOUND");
+  if (action === "publish" && !access.publish) throw new ApiError(403, "FORBIDDEN");
   if (action === "write" && !access.writable) throw new ApiError(403, "FORBIDDEN");
   return { workspaceId: access.workspaceId, tokenId: access.tokenId, admin: access.admin };
 }

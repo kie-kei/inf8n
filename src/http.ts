@@ -8,6 +8,8 @@ import { changeFile, readFile, tree } from "./files.ts";
 import { authenticate, authorize, createWorkspace, listWorkspaces } from "./access.ts";
 import { history, revisionDetails, rollback } from "./history.ts";
 import { readJson } from "./body.ts";
+import { showPage } from "./reader.ts";
+import { publication, publications, publish, revokePublication } from "./publications.ts";
 import { renderFile } from "./render.ts";
 import { showUI } from "./ui.ts";
 import { mcp } from "./mcp.ts";
@@ -70,6 +72,10 @@ export function createApi(db: DatabaseSync, dataDir: string) {
     const [route, ...query] = (req.url ?? "").split("?");
     if (req.method === "GET" && route === "/") return showUI(res);
     if (req.method === "GET" && route === "/health") return json(res, 200, { status: "ok" });
+    if (req.method === "GET" && route?.startsWith("/p/")) {
+      const {title,hash} = publication(db,route.slice(3));
+      return showPage(res,join(blobs,hash),title);
+    }
     const token = /^Bearer +(\S+)$/i.exec(req.headers.authorization ?? "")?.[1];
     if (!token) throw new ApiError(401, "UNAUTHORIZED");
     const user = authenticate(db, token);
@@ -87,9 +93,17 @@ export function createApi(db: DatabaseSync, dataDir: string) {
       return json(res, 200, result);
     }
     const params = parseQuery(query.join("?"));
-    if ((route === "/api/tokens" || route === "/api/rules" || route === "/api/rollback" ||
+    if ((route === "/api/publications" || route === "/api/tokens" || route === "/api/rules" || route === "/api/rollback" ||
         (route === "/api/workspaces" && req.method === "POST")) && user.role !== "admin") {
       throw new ApiError(403, "FORBIDDEN");
+    }
+    if (route === "/api/publications") {
+      if (req.method === "GET") return json(res,200,publications(db,...pagination(params)));
+      if (req.method === "DELETE") return json(res,200,revokePublication(db,token,params.get("slug")));
+      throw new ApiError(405,"METHOD_NOT_ALLOWED");
+    }
+    if (req.method === "POST" && route === "/api/publish") {
+      return json(res,201,publish(db,token,await readJson(req)));
     }
     if (req.method === "POST" && route === "/api/run") {
       // A single ASCII byte can use six bytes when escaped as a JSON Unicode literal.

@@ -56,6 +56,16 @@ const migrations = [
     FROM file_revisions f;
     ${summarizeRevisions};`,
   createIndex,
+  `CREATE TABLE publications (
+      slug TEXT PRIMARY KEY,
+      workspace_id INTEGER NOT NULL REFERENCES workspaces(id),
+      path TEXT NOT NULL,
+      rev INTEGER NOT NULL REFERENCES revisions(id),
+      title TEXT NOT NULL,
+      token_id INTEGER NOT NULL REFERENCES tokens(id),
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      revoked_at TEXT
+    ) STRICT;`,
 ];
 
 export function openStorage(dataDir: string, beforeCommit?: (db: DatabaseSync) => void) {
