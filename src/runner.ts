@@ -127,6 +127,12 @@ const bootstrap = vm.unwrapResult(vm.evalCode(`
     const call = (method, args) => parse(rpc(encode({method, args}, ${rpcLimit}, rpc)));
     globalThis.sdk = Object.freeze({
       workspaces: (...args) => call("workspaces", args),
+      outline: (...args) => call("outline", args),
+      readLines: (...args) => call("readLines", args),
+      readSection: (...args) => call("readSection", args),
+      search: (...args) => call("search", args),
+      ls: (...args) => call("ls", args),
+      tree: (...args) => call("tree", args),
       diff: (...args) => call("diff", args),
       status: (...args) => call("status", args),
       discard: (...args) => call("discard", args),

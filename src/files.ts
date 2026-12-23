@@ -3,6 +3,7 @@ import type { stageBlob } from "./cas.ts";
 import { authorize } from "./access.ts";
 import { checkPathPolicy } from "./rules.ts";
 import { applyRevision, beginRevision, requireSnapshot } from "./revisions.ts";
+import { page } from "./pages.ts";
 import { transaction } from "./storage.ts";
 import { ApiError } from "./validation.ts";
 
@@ -46,7 +47,7 @@ interface TreeOptions {
   offset: number;
 }
 
-export function tree(db: DatabaseSync, workspaceId: number, options: TreeOptions) {
+export function tree(db: DatabaseSync, workspaceId: number, options: TreeOptions, overlay = false) {
   const { prefix, depth, limit, offset } = options;
   const conditions = ["workspace_id = ?"];
   const args: (string | number)[] = [workspaceId];
@@ -58,15 +59,15 @@ export function tree(db: DatabaseSync, workspaceId: number, options: TreeOptions
     conditions.push("length(path) - length(replace(path, '/', '')) < ?");
     args.push(depth + (prefix ? prefix.split("/").length : 0));
   }
-  const files = db.prepare(`
-    SELECT path, type, size, version FROM current_files
-    JOIN file_revisions USING (workspace_id, path, version)
+  const source = overlay ? "visible_files" :
+    "current_files JOIN file_revisions USING (workspace_id, path, version)";
+  const rows = db.prepare(`
+    SELECT path, type, size, version FROM ${source}
     WHERE ${conditions.join(" AND ")}
     ORDER BY path LIMIT ? OFFSET ?
-  `).all(...args, limit + 1, offset);
-  const truncated = files.length > limit;
-  if (truncated) files.pop();
-  return { files, truncated, nextOffset: truncated ? offset + files.length : null };
+  `).iterate(...args, limit + 1, offset);
+  const { items: files, ...pagination } = page(rows, limit, offset);
+  return { files, ...pagination };
 }
 
 export function fileType(path: string, text: boolean, contentType?: string) {

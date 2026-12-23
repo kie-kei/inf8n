@@ -1,4 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
+import { updateIndex } from "./indexing.ts";
 import { ApiError } from "./validation.ts";
 
 export function requireSnapshot(db: DatabaseSync, rev: number) {
@@ -42,4 +43,5 @@ export function applyRevision(db: DatabaseSync, rev: number) {
     SELECT workspace_id, path, version FROM file_revisions WHERE version = ? AND hash IS NOT NULL
     ON CONFLICT(workspace_id, path) DO UPDATE SET version = excluded.version
   `).run(rev);
+  updateIndex(db, rev);
 }

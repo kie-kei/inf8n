@@ -6,11 +6,14 @@ import { headRevision } from "./revisions.ts";
 import { diff, status } from "./status.ts";
 import { commit } from "./commit.ts";
 import { editFile, resetOverlay } from "./staging.ts";
-import { authenticate, listWorkspaces } from "./access.ts";
-import { manual } from "./manual.ts";
+import { search } from "./search.ts";
+import { tree } from "./files.ts";
+import { authenticate, authorize, listWorkspaces } from "./access.ts";
+import { navigate } from "./markdown.ts";
+import { help, manual } from "./manual.ts";
 import { options } from "./pages.ts";
 import { outputLimit, rpcLimit } from "./protocol.ts";
-import { ApiError, input, object } from "./validation.ts";
+import { ApiError, filePath, input, object } from "./validation.ts";
 
 const db = new DatabaseSync(workerData.database, { timeout: 5000 });
 db.exec("PRAGMA synchronous = FULL; PRAGMA temp_store = MEMORY");
@@ -40,6 +43,32 @@ port.on("message", (text: string) => {
 });
 
 function dispatch(user: ReturnType<typeof authenticate>, method: string, args: unknown[]) {
+  if (["outline","readSection","readLines"].includes(method)) {
+    return { result: navigate(db,snapshot,user.id,method,args) };
+  }
+  if (method === "search") {
+    input(args.length <= 2);
+    db.exec("BEGIN");
+    try {
+      return { result: search(db, user, args[0], args[1], snapshot) };
+    } finally { db.exec("ROLLBACK"); }
+  }
+  if (method === "tree" || method === "ls") {
+    const [workspace, prefix, requestedDepth, opts] = args;
+    input(typeof workspace === "string" && args.length <= 4);
+    input(prefix == null || typeof prefix === "string");
+    const depth = requestedDepth ?? (method === "ls" ? 1 : undefined);
+    input(depth === undefined || (typeof depth === "number" && Number.isSafeInteger(depth) && depth > 0));
+    const { workspaceId } = authorize(db, user.id, workspace, "read");
+    db.exec("BEGIN");
+    try {
+      const overlay = snapshot.changes.size > 0 || snapshot.baseRev !== headRevision(db);
+      const { files: items, ...rest } = tree(db, workspaceId, {
+        ...options(opts), prefix: prefix ? filePath(prefix) : "", depth,
+      }, overlay);
+      return { result: { items, ...rest } };
+    } finally { db.exec("ROLLBACK"); }
+  }
   if (method === "discard" || method === "refresh") {
     input(!args.length);
     if (method === "refresh") {
@@ -74,8 +103,8 @@ function dispatch(user: ReturnType<typeof authenticate>, method: string, args: u
   input(args.length <= 1);
   if (method === "help") {
     if (!args.length) return { result: manual };
-    input(args[0] === "workspaces");
-    return { result: "sdk.workspaces({limit, offset}): visible workspaces ordered by name. Limit 1–500 (default 100). Start at offset 0. Read items and repeat with nextOffset until it is null." };
+    input(typeof args[0] === "string" && Object.hasOwn(help,args[0]));
+    return { result: help[args[0]] };
   }
   input(method === "workspaces");
   const { limit, offset } = options(args[0]);

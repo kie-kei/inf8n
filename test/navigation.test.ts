@@ -1,0 +1,162 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { sdkServer } from "./sdk-harness.ts";
+
+test("tree and ls paginate a snapshot plus staging, scoped by directory and depth", async t => {
+  const {start,agent,api} = await sdkServer(t);
+  await api("workspaces","POST",{ name:"hidden" });
+  const a = await start(agent);
+  await a.run(`
+    for (const p of ["x/c","x/b","xy/a","x/a","x/d/e","x0","y"]) sdk.write("default",p,"1");
+    sdk.commit("files");
+  `);
+  const b = await start();
+  await b.run('sdk.delete("default","x/a");sdk.write("default","x/new","2");sdk.commit("other")');
+  const pages = await a.run(`
+    sdk.delete("default","x/b");
+    sdk.write("default","x/added","3");
+    return [sdk.tree("default","x",null,{limit:2}),sdk.tree("default","x",null,{limit:2,offset:2}),
+            sdk.ls("default","x"),sdk.ls("default","x",2)];
+  `);
+  const names = (p:{items:{path:string}[]}) => p.items.map(i=>i.path);
+  assert.deepEqual(names(pages[0]),["x/a","x/added"]);
+  assert.equal(pages[0].nextOffset,2);
+  assert.deepEqual(names(pages[1]),["x/c","x/d/e"]);
+  assert.equal(pages[1].nextOffset,null);
+  assert.deepEqual(names(pages[2]),["x/a","x/added","x/c"]);
+  assert.deepEqual(names(pages[3]),["x/a","x/added","x/c","x/d/e"]);
+  await a.run('sdk.tree("hidden")',"NOT_FOUND");
+  await a.run('sdk.tree("default","../x")',"INVALID_PATH");
+  assert.deepEqual(names(await a.run('sdk.discard();sdk.refresh();return sdk.ls("default","x")')),["x/b","x/c","x/new"]);
+});
+
+test("REST FTS persists, scopes paths and grants before ranking and paging, follows rollback", async t => {
+  const app = await sdkServer(t);
+  const {start,agent,api} = app;
+  await api("workspaces","POST",{name:"closed"});
+  const a = await start();
+  await a.run(`
+    sdk.write("closed","secret","apple apple apple apple");
+    sdk.write("default","a/1","apple");
+    sdk.write("default","a/2","apple apple");
+    sdk.write("default","a/3","apple");
+    sdk.write("default","abc/4","apple apple apple");
+    sdk.write("default","a/5","pineapple");
+    sdk.commit("files");
+  `);
+  const route = "search?q=app*&prefix=a&limit=1";
+  async function search(offset:number) {
+    const response = await api(route+"&offset="+offset,"GET",undefined,agent);
+    assert.equal(response.status,200);
+    return response.json();
+  }
+  const first = await search(0);
+  assert.equal(first.results[0].path,"a/2");
+  assert.match(first.results[0].snippet,/apple/);
+  assert.equal(first.nextOffset,1);
+  assert.equal((await search(1)).results[0].path,"a/1");
+  assert.equal((await search(2)).results[0].path,"a/3");
+  assert.equal((await search(2)).nextOffset,null);
+  assert.equal((await api("search?q=apple&workspace=closed","GET",undefined,agent)).status,404);
+  assert.equal((await api("search?q=apple&limit=501")).status,400);
+  const page = await (await api("search?q=apple&limit=1","GET",undefined,agent)).json();
+  assert.equal(page.results[0].path,"abc/4");
+  assert.doesNotMatch(JSON.stringify(page),/closed|secret/);
+  await api("files?workspace=default&path=a/2&ifVersion=1","DELETE");
+  assert.equal((await search(0)).results[0].path,"a/1");
+  await api("rollback","POST",{targetRev:1,expectedHead:2});
+  await app.restart();
+  assert.equal((await search(0)).results[0].path,"a/2");
+});
+
+test("search merges old snapshot and staging before ranking, with deletes and MIME changes", async t => {
+  const {start,agent,api} = await sdkServer(t);
+  const a = await start(agent);
+  await a.run(`
+    sdk.write("default","a.md","alpha");
+    sdk.write("default","gone","alpha");
+    sdk.write("default","stay","alpha");
+    sdk.writeBase64("default","binary","YWxwaGE=","application/octet-stream");
+    sdk.commit("A");
+  `);
+  const b = await start();
+  await b.run(`
+    sdk.write("default","a.md","beta");
+    sdk.delete("default","gone");
+    sdk.write("default","new","alpha");
+    sdk.write("default","binary","alpha");
+    sdk.commit("B");
+  `);
+  const paths = 'const find = (q="alpha", opts) => sdk.search(q,opts ?? {}).items.map(x=>x.path);';
+  assert.deepEqual(await a.run(paths+'return [find(),find("beta"),sdk.read("default","a.md")]'),
+    [["a.md","gone","stay"],[],"alpha"]);
+  assert.deepEqual(await a.run(paths+`
+    sdk.writeBase64("default","a.md","YWxwaGE=","application/octet-stream");
+    sdk.delete("default","stay");
+    sdk.write("default","binary","alpha alpha");
+    sdk.write("default","own","alpha");
+    return [find(),find("al*",{limit:1,offset:1}),sdk.readBase64("default","a.md")];
+  `),[["binary","gone","own"],["gone"],"YWxwaGE="]);
+  assert.deepEqual(await a.run(paths+'sdk.discard();sdk.refresh();return [find(),find("beta")]'),
+    [["binary","new","stay"],["a.md"]]);
+  await a.run('sdk.writeBase64("default","binary","YWxwaGE=","application/octet-stream");sdk.commit("mime")');
+  const head = await (await api("search?q=alpha")).json();
+  assert.deepEqual(head.results.map((r:{path:string}) => r.path),["new","stay"]);
+  assert.deepEqual(await b.run(paths+'return find()'),["binary","new","stay"]);
+  assert.deepEqual(await a.run(paths+'return find()'),["new","stay"]);
+});
+
+test("Markdown outline and sections use line IDs, byte sizes, nesting and fences; readLines clips at EOF", async t => {
+  const {start} = await sdkServer(t);
+  const a = await start();
+  const part = "## Repeat\nёж\n### Child\ninside\n";
+  const doc = "# Start\n## Repeat\none\n~~~js\n# skip\n~~~\n" + part + "## Last\nend";
+  const code = 'sdk.write("default","a.md",'+JSON.stringify(doc)+');';
+  const [outline,section,lines] = await a.run(code+`
+    return [sdk.outline("default","a.md"),sdk.readSection("default","a.md",7),sdk.readLines("default","a.md",11,99)]
+  `);
+  assert.deepEqual(outline.map((h:{line:number})=>h.line),[1,2,7,9,11]);
+  assert.deepEqual(outline[2],{id:7,line:7,level:2,title:"Repeat",size:Buffer.byteLength(part)});
+  assert.equal(outline[0].size,Buffer.byteLength(doc));
+  assert.equal(section,part);
+  assert.equal(lines,"## Last\nend");
+  await a.run('sdk.write("default","a.md","new");sdk.readSection("default","a.md",7)',"NOT_FOUND");
+  await a.run('sdk.write("default","t","abc");sdk.outline("default","t")',"NOT_MARKDOWN");
+  await a.run('sdk.writeBase64("default","a.md","AA==");sdk.readLines("default","a.md",1,2)',"NOT_TEXT");
+  await a.run('sdk.readLines("default","a.md",0,2)',"INVALID_PARAMETER");
+  const help = await a.run('return sdk.help("outline")');
+  assert.match(help,/readSection/);
+});
+
+test("10,000 files fit a bounded start and page without omissions in tree and equal-score FTS", async t => {
+  const {start,api} = await sdkServer(t);
+  const a = await start();
+  for (let i=0;i<10000;i+=1000) {
+    await a.run(`
+      for (let n=${i}; n<${i+1000}; n++) sdk.write("default","folder/"+String(n).padStart(4,"0"),"shared");
+      sdk.commit("batch");
+    `);
+  }
+  const preview = await (await api("start","POST",{})).json();
+  assert.ok(Buffer.byteLength(JSON.stringify(preview)) <= 16384);
+  assert.equal(preview.truncated,true);
+  assert.equal(preview.base_rev,10);
+  assert.match(preview.manual,/readSection/);
+  const b = await start();
+  for (const expression of ['sdk.tree("default","folder",null,opts)','sdk.search("shared",opts)']) {
+    const result = await b.run(`
+      const names = [], sizes = [];
+      let offset = 0;
+      do {
+        const opts = {limit:491,offset};
+        const page = ${expression};
+        sizes.push(page.items.length);
+        for (const item of page.items) names.push(item.path);
+        offset = page.nextOffset;
+      } while(offset !== null);
+      return { names,sizes };
+    `);
+    assert.equal(result.sizes.at(-1),180);
+    assert.deepEqual(result.names, Array.from({length:10000},(_,i)=>"folder/"+String(i).padStart(4,"0")));
+  }
+});

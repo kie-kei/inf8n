@@ -2,6 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { createIndex } from "./indexing.ts";
 import { summarizeRevisions } from "./revisions.ts";
 
 const databaseName = "inf8n.sqlite";
@@ -54,6 +55,7 @@ const migrations = [
       END AS kind
     FROM file_revisions f;
     ${summarizeRevisions};`,
+  createIndex,
 ];
 
 export function openStorage(dataDir: string, beforeCommit?: (db: DatabaseSync) => void) {
@@ -67,7 +69,10 @@ export function openStorage(dataDir: string, beforeCommit?: (db: DatabaseSync) =
       if (version < 1 || version > migrations.length + 1) {
         throw new Error("Data directory not initialized or schema unsupported");
       }
-      for (const sql of migrations.slice(version - 1)) db.exec(sql);
+      for (const migration of migrations.slice(version - 1)) {
+        if (typeof migration === "string") db.exec(migration);
+        else migration(db);
+      }
       // A rejected local admin command must also roll back pending migrations.
       beforeCommit?.(db);
       if (version <= migrations.length) db.exec(`PRAGMA user_version = ${migrations.length + 1}`);

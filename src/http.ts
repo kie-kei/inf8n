@@ -10,6 +10,7 @@ import { history, revisionDetails, rollback } from "./history.ts";
 import { readJson } from "./body.ts";
 import { mcp } from "./mcp.ts";
 import { sourceLimit } from "./protocol.ts";
+import { search } from "./search.ts";
 import { codeMode } from "./sessions.ts";
 import { listRules, replaceRules } from "./rules.ts";
 import { createToken, listTokens, revokeToken } from "./tokens.ts";
@@ -105,6 +106,13 @@ export function createApi(db: DatabaseSync, dataDir: string) {
       if (!Number.isSafeInteger(rev)) throw new ApiError(400, "INVALID_PARAMETER");
       const details = revisionDetails(db, user, rev, ...pagination(params));
       return json(res, 200, details);
+    }
+    if (req.method === "GET" && route === "/api/search") {
+      const [limit,offset] = pagination(params);
+      const {items:results,...rest} = search(db,user,params.get("q"),{
+        limit,offset,workspace:params.get("workspace") ?? undefined,prefix:params.get("prefix") ?? undefined,
+      });
+      return json(res,200,{results,...rest});
     }
     if (req.method === "GET" && route === "/api/history") {
       const page = history(db, user, ...pagination(params));
