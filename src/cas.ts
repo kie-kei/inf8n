@@ -2,13 +2,18 @@ import { createHash, randomUUID } from "node:crypto";
 import { closeSync, createWriteStream, existsSync, fsyncSync, mkdirSync, openSync, renameSync } from "node:fs";
 import { writeFileSync, rmSync } from "node:fs";
 import { rm } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import type { DatabaseSync } from "node:sqlite";
 import { pipeline } from "node:stream/promises";
 import type { Readable } from "node:stream";
 
 function syncDirectory(dir: string) {
   const fd = openSync(dir, "r");
   try { fsyncSync(fd); } finally { closeSync(fd); }
+}
+
+export function blobsFor(db: DatabaseSync) {
+  return join(dirname(db.location()!), "blobs");
 }
 
 export function blobDirectory(dataDir: string) {

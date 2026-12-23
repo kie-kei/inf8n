@@ -1,6 +1,5 @@
-import { dirname, join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
-import { storeBytes } from "./cas.ts";
+import { blobsFor, storeBytes } from "./cas.ts";
 import { authorize } from "./access.ts";
 import { checkPathPolicy } from "./rules.ts";
 import { checkPathConflicts, latestFile } from "./files.ts";
@@ -24,14 +23,15 @@ export function commit(db: DatabaseSync, snapshot: Snapshot, tokenId: number, me
     }
     const conflicts = changes(db, snapshot, tokenId).filter(c => c.conflict).map(c => c.versions);
     if (conflicts.length) {
-      const first = page(conflicts, 50, 0);
+      const first = Buffer.byteLength(JSON.stringify(conflicts[0])) + 1 > 1024 * 1024 - 256
+        ? { items: [], truncated: true } : page(conflicts, 50, 0);
       throw new ApiError(409, "OCC_CONFLICT", { conflicts: first.items, truncated: first.truncated });
     }
     const rev = beginRevision(db, tokenId, message);
     const insert = db.prepare(`
       INSERT INTO file_revisions(workspace_id,path,version,hash,type,size) VALUES(?,?,?,?,?,?)
     `);
-    const blobs = join(dirname(db.location()!), "blobs");
+    const blobs = blobsFor(db);
     for (const { workspaceId, path, type, bytes } of snapshot.changes.values()) {
       const hash = bytes ? storeBytes(blobs, bytes) : null;
       insert.run(workspaceId, path, rev, hash, type, bytes?.length ?? null);

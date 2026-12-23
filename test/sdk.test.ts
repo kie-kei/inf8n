@@ -12,6 +12,8 @@ test("staged text survives runs but is private and discarded on script failure",
   await b.run('return sdk.read("default","a.md")', "NOT_FOUND");
   await a.run('sdk.write("default","a.md","wrong"); throw 42', "SCRIPT_ERROR");
   assert.equal(await a.run('return sdk.read("default","a.md")'), "one");
+  assert.equal((await a.run('return sdk.diff("default","a.md")')).items[0].after, "one");
+  assert.equal((await a.run("return sdk.status()")).items.length, 1);
 });
 
 test("commit spans workspaces, rebases disjoint edits and checkpoints before output errors", async t => {
@@ -27,6 +29,7 @@ test("commit spans workspaces, rebases disjoint edits and checkpoints before out
   assert.deepEqual(details.changes.map((c: {path:string}) => c.path), ["a","b"]);
   assert.deepEqual(await a.run('return [sdk.read("default","x"),sdk.read("default","a"),sdk.read("second","b")]'), ["X","A","B"]);
   await b.run('return sdk.read("default","a")', "NOT_FOUND");
+  assert.deepEqual(await a.run("return [sdk.status().items,sdk.diff().items]"),[[],[]]);
   await a.run('sdk.commit("empty")', "NO_CHANGES");
   assert.equal((await (await api("history")).json()).headRev, 2);
 });
@@ -102,6 +105,7 @@ test("ABA and create-delete conflicts keep the entire attempted commit for paged
   assert.deepEqual(page.items,[failure.conflicts[0]]);
   assert.deepEqual((await a.run('return sdk.status({conflictsOnly:true,limit:1,offset:1})')).items,[failure.conflicts[1]]);
   assert.equal((await a.run("return sdk.status()")).items.length,3);
+  assert.deepEqual((await a.run('return sdk.diff("default","a")')).items,[{line:1,before:"A",after:"mine"}]);
   assert.equal(await a.run('return sdk.read("default","z")'),"new");
   assert.equal(await a.run('sdk.discard(); sdk.refresh(); return sdk.read("default","a")'),"A");
 });
@@ -167,8 +171,10 @@ test("bounded conflict report wins over pending output, full diff remains pageab
 
 test("CLI exposes conflict versions, not just HTTP status", async t => {
   const {start,url,agent} = await sdkServer(t);
-  const a = await start(agent), b = await start(agent);
-  await b.run('sdk.write("default","a","other");sdk.commit("first")');
+  const a = await start(agent);
+  const local = join(tempDir(t), "competing");
+  writeFileSync(local,"other");
+  assert.equal(invokeCli(["push","default",local,"a"],{INF8N_URL:url,INF8N_TOKEN:agent}).status,0);
   const p = invokeCli(["run",a.session_id,'sdk.write("default","a","mine");sdk.commit("second")'],
     { INF8N_URL:url,INF8N_TOKEN:agent });
   assert.notEqual(p.status,0);
@@ -195,4 +201,63 @@ test("cancellation, memory limits and revocation prevent late commits and preser
   await pending;
   assert.equal(await a.run('return sdk.read("default","a")'),"save");
   assert.equal((await (await api("history")).json()).headRev,0);
+});
+
+test("expiry reclaims staging for an existing session before next sweep", async t => {
+  const clock = join(tempDir(t),"clock");
+  writeFileSync(clock,"0");
+  const preload = `import { readFileSync } from "node:fs";
+    const now = Date.now; Date.now = () => now() + Number(readFileSync(${JSON.stringify(clock)}, "utf8"));`;
+  const {start} = await sdkServer(t,{INF8N_MAX_STAGING_BYTES:"1024",
+    NODE_OPTIONS:"--import=data:text/javascript," + encodeURIComponent(preload)});
+  const a = await start();
+  const write = 'sdk.write("default","a","A".repeat(700))';
+  await a.run(write);
+  writeFileSync(clock,String(3600000));
+  const b = await start();
+  await b.run(write,"STAGING_LIMIT");
+  writeFileSync(clock,String(24*3600000));
+  await b.run(write);
+  await a.run("return 1","SESSION_EXPIRED");
+});
+
+test("append to a large file is bounded by staging, not RPC response size", async t => {
+  const {start,url,agent,api} = await sdkServer(t);
+  const local = join(tempDir(t),"large");
+  const size = 9*1024*1024;
+  writeFileSync(local,"a".repeat(size));
+  assert.equal(invokeCli(["push","default",local,"large"],{INF8N_URL:url,INF8N_TOKEN:agent}).status,0);
+  const a = await start();
+  await a.run('sdk.readBase64("default","large")',"RPC_LIMIT");
+  await a.run('sdk.append("default","large","!");sdk.commit("append")');
+  assert.equal((await (await api("tree?workspace=default")).json()).files[0].size,size+1);
+});
+
+test("oversized conflict still preserves edits across both workspaces", async t => {
+  const {start,api} = await sdkServer(t);
+  await api("workspaces","POST",{ name:"second" });
+  const a = await start(), b = await start();
+  const write = 'sdk.write("default","a".repeat(1050000),"conflict");';
+  await a.run(write+'sdk.commit("winner")');
+  const error = await b.run(write+'sdk.write("second","z","mine");sdk.commit("loser")',"OCC_CONFLICT");
+  assert.equal(error.truncated,true);
+  assert.deepEqual(error.conflicts,[]);
+  assert.equal(await b.run('return sdk.read("second","z",{})'),"mine");
+  assert.equal((await api("files?workspace=second&path=z")).status,404);
+  assert.equal((await (await api("history")).json()).headRev,1);
+});
+
+test("cancelling an in-flight commit RPC leaves no late revision", async t => {
+  const marker = join(tempDir(t),"delay");
+  const slow = `import { isMainThread } from 'node:worker_threads';
+    import { existsSync } from 'node:fs';
+    if (!isMainThread && existsSync(${JSON.stringify(marker)})) await new Promise(resolve=>setTimeout(resolve,900));`;
+  const {start,api} = await sdkServer(t,{NODE_OPTIONS:"--import=data:text/javascript," + encodeURIComponent(slow)});
+  const a = await start();
+  await a.run('sdk.write("default","a","save")');
+  writeFileSync(marker,"1");
+  await assert.rejects(a.run('sdk.commit("cancelled")',undefined,AbortSignal.timeout(400)),{name:"TimeoutError"});
+  await new Promise(resolve=>setTimeout(resolve,1000));
+  assert.equal((await (await api("history")).json()).headRev,0);
+  assert.equal(await a.run('return sdk.read("default","a")'),"save");
 });

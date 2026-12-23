@@ -6,9 +6,10 @@ import { headRevision } from "./revisions.ts";
 import { diff, status } from "./status.ts";
 import { commit } from "./commit.ts";
 import { editFile, resetOverlay } from "./staging.ts";
-import { listWorkspaces } from "./access.ts";
+import { authenticate, listWorkspaces } from "./access.ts";
 import { manual } from "./manual.ts";
-import { outputLimit } from "./protocol.ts";
+import { options } from "./pages.ts";
+import { outputLimit, rpcLimit } from "./protocol.ts";
 import { ApiError, input, object } from "./validation.ts";
 
 const db = new DatabaseSync(workerData.database, { timeout: 5000 });
@@ -20,79 +21,64 @@ function beforeCommit() {
     throw new ApiError(408, "TIMEOUT");
   }
 }
-const active = db.prepare("SELECT id, role FROM active_tokens WHERE id = ?");
 const port = parentPort!;
+const snapshot = workerData.snapshot;
 port.on("message", (text: string) => {
   try {
-    const owner = active.get(workerData.tokenId);
-    if (!owner) throw new ApiError(401, "UNAUTHORIZED");
+    const user = authenticate(db, workerData.tokenId);
     const request = JSON.parse(text);
     object(request, ["method", "args"]);
-    const { method, args } = request;
-    input(Array.isArray(args));
-    const user = { id: Number(owner.id), role: String(owner.role) };
-    if (method === "discard" || method === "refresh") {
-      input(!args.length);
-      const snapshot = workerData.snapshot;
-      if (method === "refresh") {
-        if (snapshot.changes.size) throw new ApiError(409, "STAGING_NOT_EMPTY");
-        snapshot.baseRev = headRevision(db);
-      }
-      snapshot.changes.clear();
-      resetOverlay(db, snapshot);
-      port.postMessage({ reply: JSON.stringify({ base_rev: snapshot.baseRev }), reset: snapshot.baseRev });
-      return;
-    }
-    if (method === "diff" && args.length >= 2) {
-      port.postMessage({ reply: JSON.stringify(diff(db, workerData.snapshot, user.id, args)) });
-      return;
-    }
-    if (method === "status" || method === "diff") {
-      input(args.length <= 1);
-      db.exec("BEGIN");
-      try {
-        const result = status(db, workerData.snapshot, user.id, args[0]);
-        port.postMessage({ reply: JSON.stringify(result) });
-      } finally { db.exec("ROLLBACK"); }
-      return;
-    }
-    if (method === "commit") {
-      input(args.length === 1);
-      const result = commit(db, workerData.snapshot, user.id, args[0], beforeCommit);
-      workerData.snapshot.baseRev = result.rev;
-      workerData.snapshot.changes.clear();
-      resetOverlay(db, workerData.snapshot);
-      port.postMessage({ reply: JSON.stringify(result), committed: result.rev });
-      return;
-    }
-    if (typeof method === "string" && ["read", "write", "readBase64", "writeBase64", "append", "delete"].includes(method)) {
-      const { result, entry, removed } = editFile(db, workerData.snapshot, user.id, method, args);
-      port.postMessage({ reply: JSON.stringify(result), entry, removed });
-      return;
-    }
-    port.postMessage({ reply: JSON.stringify(dispatch(user, request)) });
+    input(typeof request.method === "string" && Array.isArray(request.args));
+    const { result, ...update } = dispatch(user, request.method, request.args);
+    const reply = JSON.stringify(result);
+    if (Buffer.byteLength(reply) > rpcLimit) throw new ApiError(413, "RPC_LIMIT");
+    port.postMessage({ reply, ...update });
   } catch (error) {
     if (!(error instanceof ApiError)) throw error;
     port.postMessage({ status: error.status, error: error.message, details: error.details });
   }
 });
 
-function dispatch(user: { id: number; role: string }, request: unknown) {
-  object(request, ["method", "args"]);
-  const { method, args } = request;
-  input(Array.isArray(args) && args.length <= 1);
+function dispatch(user: ReturnType<typeof authenticate>, method: string, args: unknown[]) {
+  if (method === "discard" || method === "refresh") {
+    input(!args.length);
+    if (method === "refresh") {
+      if (snapshot.changes.size) throw new ApiError(409, "STAGING_NOT_EMPTY");
+      snapshot.baseRev = headRevision(db);
+    }
+    snapshot.changes.clear();
+    resetOverlay(db, snapshot);
+    return { result: { base_rev: snapshot.baseRev }, reset: snapshot.baseRev };
+  }
+  if (method === "diff" && args.length >= 2) {
+    return { result: diff(db, snapshot, user.id, args) };
+  }
+  if (method === "status" || method === "diff") {
+    input(args.length <= 1);
+    db.exec("BEGIN");
+    try {
+      return { result: status(db, snapshot, user.id, args[0]) };
+    } finally { db.exec("ROLLBACK"); }
+  }
+  if (method === "commit") {
+    input(args.length === 1);
+    const result = commit(db, snapshot, user.id, args[0], beforeCommit);
+    snapshot.baseRev = result.rev;
+    snapshot.changes.clear();
+    resetOverlay(db, snapshot);
+    return { result, committed: result.rev };
+  }
+  if (["read", "write", "readBase64", "writeBase64", "append", "delete"].includes(method)) {
+    return editFile(db, snapshot, user.id, method, args, workerData.maxBytes);
+  }
+  input(args.length <= 1);
   if (method === "help") {
-    if (!args.length) return manual;
+    if (!args.length) return { result: manual };
     input(args[0] === "workspaces");
-    return "sdk.workspaces({limit, offset}): visible workspaces ordered by name. Limit 1–500 (default 100). Start at offset 0. Read items and repeat with nextOffset until it is null.";
+    return { result: "sdk.workspaces({limit, offset}): visible workspaces ordered by name. Limit 1–500 (default 100). Start at offset 0. Read items and repeat with nextOffset until it is null." };
   }
   input(method === "workspaces");
-  const opts = args.length ? args[0] : {};
-  object(opts, ["limit", "offset"]);
-  const { limit = 100, offset = 0 } = opts;
-  input(typeof limit === "number" && Number.isInteger(limit) && limit >= 1 && limit <= 500);
-  input(typeof offset === "number" && Number.isSafeInteger(offset) && offset >= 0);
-  // Leave room for the result envelope so a whole page can be returned directly.
+  const { limit, offset } = options(args[0]);
   const { workspaces: items, ...page } = listWorkspaces(db, user, limit, offset, outputLimit - 128);
-  return { items, ...page };
+  return { result: { items, ...page } };
 }

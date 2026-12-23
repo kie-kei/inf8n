@@ -1,11 +1,12 @@
 import type { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
 import { isUtf8 } from "node:buffer";
-import { dirname, join } from "node:path";
+import { blobsFor } from "./cas.ts";
+import { join } from "node:path";
 import { authorize } from "./access.ts";
 import { checkPathConflicts, latestFile, fileType } from "./files.ts";
 import { checkPathPolicy } from "./rules.ts";
-import { ApiError, filePath, input } from "./validation.ts";
+import { ApiError, filePath, input, object } from "./validation.ts";
 import { rpcLimit } from "./protocol.ts";
 
 export interface Entry {
@@ -51,27 +52,31 @@ function indexEntry(db: DatabaseSync, entry: Entry) {
     .run(entry.workspaceId, entry.path, entry.type, entry.bytes?.length ?? null);
 }
 
-export function content(db: DatabaseSync, snapshot: Snapshot, workspaceId: number, path: string) {
+export function content(db: DatabaseSync, snapshot: Snapshot, workspaceId: number, path: string,
+                        limit = rpcLimit, error = "RPC_LIMIT") {
   const staged = snapshot.changes.get(key({ workspaceId, path }));
   if (staged) {
     if (!staged.bytes) throw new ApiError(404, "NOT_FOUND");
+    if (staged.bytes.length > limit) throw new ApiError(413, error);
     return { type: staged.type, bytes: Buffer.from(staged.bytes) };
   }
   const row = latestFile(db, workspaceId, path, snapshot.baseRev);
   if (!row?.hash) throw new ApiError(404, "NOT_FOUND");
-  if (Number(row.size) > rpcLimit) throw new ApiError(413, "RPC_LIMIT");
-  return { type: String(row.type), bytes: readFileSync(join(dirname(db.location()!), "blobs", String(row.hash))) };
+  if (Number(row.size) > limit) throw new ApiError(413, error);
+  return { type: String(row.type), bytes: readFileSync(join(blobsFor(db), String(row.hash))) };
 }
 
-export function editFile(db: DatabaseSync, snapshot: Snapshot, tokenId: number, method: string, args: unknown[]) {
+export function editFile(db: DatabaseSync, snapshot: Snapshot, tokenId: number, method: string, args: unknown[], maxBytes: number) {
   const [workspace, name, value, mime] = args;
   input(typeof workspace === "string" && typeof name === "string");
   const path = filePath(name);
   const reading = method === "read" || method === "readBase64";
   const { workspaceId, admin } = authorize(db, tokenId, workspace, reading ? "read" : "write");
   if (reading) {
-    input(args.length === 2);
-    const file = content(db, snapshot, workspaceId, path);
+    if (method === "read" && args.length === 3) object(value, []);
+    else input(args.length === 2);
+    const max = method === "read" ? rpcLimit - 2 : Math.floor((rpcLimit - 2) / 4) * 3;
+    const file = content(db, snapshot, workspaceId, path, max);
     if (method === "readBase64") return { result: file.bytes.toString("base64") };
     if (file.type === "binary") throw new ApiError(400, "NOT_TEXT");
     return { result: file.bytes.toString() };
@@ -103,7 +108,7 @@ export function editFile(db: DatabaseSync, snapshot: Snapshot, tokenId: number, 
       input(args.length === 3 && (method === "write" || method === "append"));
       if (!value.isWellFormed() || value.includes("\0")) throw new ApiError(400, "INVALID_TEXT");
       if (method === "append") {
-        const previous = content(db, snapshot, workspaceId, path);
+        const previous = content(db, snapshot, workspaceId, path, maxBytes - Buffer.byteLength(value), "STAGING_LIMIT");
         if (previous.type === "binary") throw new ApiError(400, "NOT_TEXT");
         entry.type = previous.type;
         entry.bytes = Buffer.concat([previous.bytes, Buffer.from(value)]);

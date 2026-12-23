@@ -93,7 +93,7 @@ export function codeMode(db: DatabaseSync, dataDir: string) {
     running++;
     const snapshot = { ...session.snapshot, changes: new Map(session.snapshot.changes) };
     try {
-      const result = await execute(dataDir, code, signal, { database: db.location(), tokenId: user.id, snapshot },
+      const result = await execute(dataDir, code, signal, { database: db.location(), tokenId: user.id, snapshot, maxBytes },
         update => {
           if ("entry" in update || "removed" in update) {
             const id = "entry" in update ? key(update.entry) : update.removed;
@@ -115,7 +115,12 @@ export function codeMode(db: DatabaseSync, dataDir: string) {
           session.reserved = Math.max(bytes, checkpointBytes);
           let total = 0;
           for (const other of sessions.values()) total += other.reserved;
-          if (total > maxBytes) throw new ApiError(413, "STAGING_LIMIT");
+          if (total > maxBytes) {
+            sweep();
+            if ([...sessions.values()].reduce((sum, s) => sum + s.reserved, 0) > maxBytes) {
+              throw new ApiError(413, "STAGING_LIMIT");
+            }
+          }
         });
       checkpointBytes = bytes;
       session.snapshot = snapshot;

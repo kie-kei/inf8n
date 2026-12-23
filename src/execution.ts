@@ -35,6 +35,7 @@ interface RpcOwner {
   database: string | null;
   tokenId: number;
   snapshot: Snapshot;
+  maxBytes: number;
 }
 
 export async function execute(dataDir: string, code: string, signal: AbortSignal, owner: RpcOwner, stage: (change: Update) => void) {

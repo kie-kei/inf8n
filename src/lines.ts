@@ -1,5 +1,6 @@
 import { closeSync, openSync, readSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { blobsFor } from "./cas.ts";
+import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { StringDecoder } from "node:string_decoder";
 import { ApiError } from "./validation.ts";
@@ -7,7 +8,7 @@ import { rpcLimit } from "./protocol.ts";
 
 export function* fileLines(db: DatabaseSync, source: string | Uint8Array | null): Generator<string,void> {
   if (source === null) return;
-  const fd = typeof source === "string" ? openSync(join(dirname(db.location()!), "blobs", source), "r") : null;
+  const fd = typeof source === "string" ? openSync(join(blobsFor(db), source), "r") : null;
   const chunk = Buffer.allocUnsafe(65536);
   const decoder = new StringDecoder();
   let rest = "";
