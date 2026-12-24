@@ -21,6 +21,12 @@ test("token login, workspace switch, nested files, scope and logout", async t =>
   await login(page,url,admin);
   await page.getByRole("button",{name:"a.txt",exact:true}).click();
   await page.getByText("home text",{exact:true}).waitFor();
+  const sections = page.getByRole("navigation",{name:"Разделы"});
+  await sections.getByRole("button",{name:"История"}).click();
+  await sections.getByRole("button",{name:"История"}).and(page.locator('[aria-current="page"]')).waitFor();
+  await sections.getByRole("button",{name:"Файлы"}).click();
+  await sections.getByRole("button",{name:"Файлы"}).and(page.locator('[aria-current="page"]')).waitFor();
+  await page.getByText("Выберите файл в дереве.").waitFor();
   await page.getByRole("combobox",{name:"Пространство"}).selectOption("work");
   await page.getByText("notes",{exact:true}).waitFor();
   await page.getByRole("button",{name:"doc.txt",exact:true}).click();
@@ -262,7 +268,7 @@ test("empty tree menu creates Markdown, upload replaces with classified bytes af
   const page = await browserPage(t);
   await login(page,url,admin);
   const menu = page.getByRole("menu");
-  const list = page.getByRole("navigation");
+  const list = page.getByRole("navigation",{name:"Файлы"});
   await list.getByText("Пока нет файлов").click({button:"right"});
   page.once("dialog",d=>d.accept("docs/new.md"));
   await menu.getByText("Создать файл").click();
@@ -337,7 +343,7 @@ test("drop upload and move; concurrent edit prevents deletion after copy with ne
   await a.run('sdk.write("default","folder/doc","x");sdk.commit("init")');
   const page = await browserPage(t);
   await login(page,url,admin);
-  const tree = page.getByRole("navigation");
+  const tree = page.getByRole("navigation",{name:"Файлы"});
   const folder = tree.getByText("folder",{exact:true});
   await folder.waitFor();
   const dataTransfer = await page.evaluateHandle(()=>{
@@ -431,7 +437,7 @@ test("upload respects confirmed version; rename preserves category, delete can b
   const {start,url,admin,api} = await sdkServer(t);
   const page = await browserPage(t);
   await login(page,url,admin);
-  const tree = page.getByRole("navigation");
+  const tree = page.getByRole("navigation",{name:"Файлы"});
   const menu = page.getByRole("menu");
   async function upload(value:string) {
     await page.getByRole("button",{name:"Меню дерева"}).click();
@@ -509,7 +515,7 @@ test("multi-file drop continues after replacing the open file", async t=>{
   await (await start()).run('sdk.write("default","a","old");sdk.commit("init")');
   const page = await browserPage(t);
   await login(page,url,admin);
-  const tree = page.getByRole("navigation");
+  const tree = page.getByRole("navigation",{name:"Файлы"});
   await tree.getByText("a",{exact:true}).click();
   await page.getByText("old").waitFor();
   const dataTransfer = await page.evaluateHandle(()=>{
