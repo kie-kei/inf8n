@@ -2,7 +2,7 @@ export interface Item { path: string; folder: boolean }
 
 export function treeMenu(list: HTMLElement, actions: {
   writable: () => boolean;
-  create: (path:string,file?:File) => void;
+  create: (entries:{path:string; file?:File}[]) => void;
   download: (path:string) => void;
   transfer: (item:Item,destination:string|null) => void;
 }) {
@@ -26,7 +26,7 @@ export function treeMenu(list: HTMLElement, actions: {
       const base = prefix(directory(item));
       option("Создать файл",()=>{
         const path = prompt("Путь нового файла",base);
-        if (path) actions.create(path);
+        if (path) actions.create([{path}]);
       });
       option("Загрузить",()=>{
         const input = document.createElement("input");
@@ -35,7 +35,7 @@ export function treeMenu(list: HTMLElement, actions: {
           const file = input.files?.[0];
           if (!file) return;
           const path = prompt("Путь загрузки",base+file.name);
-          if (path) actions.create(path,file);
+          if (path) actions.create([{path,file}]);
         };
         input.click();
       });
@@ -102,7 +102,7 @@ export function treeMenu(list: HTMLElement, actions: {
         const path = base+dragging.path.split("/").pop();
         if (path!==dragging.path) actions.transfer(dragging,path);
       } else {
-        for (const file of event.dataTransfer!.files) actions.create(base+file.name,file);
+        actions.create(Array.from(event.dataTransfer!.files,file=>({path:base+file.name,file})));
       }
     };
   }

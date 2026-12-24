@@ -27,7 +27,7 @@ export function editor(parent: HTMLElement, doc: string, writable: boolean, save
     wrap: (on:boolean) => view.dispatch({effects:wrapping.reconfigure(on ? EditorView.lineWrapping : [])}),
     lock: () => view.dispatch({effects:access.reconfigure(mode(false))}),
     snapshot: () => view.state.doc,
-    confirm(text: typeof saved) { saved = text; changed(); },
+    confirm(text: typeof saved) { saved = text; },
     destroy: () => view.destroy(),
   };
 }

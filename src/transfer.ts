@@ -4,11 +4,21 @@ export function includes(item: Item, path: string) {
   return item.folder ? path.startsWith(item.path+"/") : path===item.path;
 }
 
-type FileInfo = {path:string; version:number; type:string; size:number};
+export type Category = "text" | "markdown" | "binary";
+type FileInfo = {path:string; version:number; type:Category; size:number};
 type Request = (route:string, params:Record<string,string>, init?:RequestInit)=>Promise<Response>;
 
-export function contentType(type:string) {
-  return type === "markdown" ? "text/markdown" : type === "text" ? "text/plain" : "application/octet-stream";
+export function category(type:unknown): Category {
+  if (type !== "text" && type !== "markdown" && type !== "binary") throw new Error("Неизвестный тип файла");
+  return type;
+}
+
+export const contentType = {
+  markdown:"text/markdown", text:"text/plain", binary:"application/octet-stream",
+};
+
+export function movedPath(item:Item, destination:string, path:string) {
+  return destination+path.slice(item.path.length);
 }
 
 async function inventory(request: Request, workspace:string) {
@@ -17,7 +27,7 @@ async function inventory(request: Request, workspace:string) {
   do {
     const response = await request("tree",{workspace,offset:String(offset)});
     const page = await response.json();
-    files.push(...page.files);
+    for (const file of page.files) files.push({...file,type:category(file.type)});
     offset = page.nextOffset;
   } while (offset !== null);
   return files;
@@ -39,14 +49,14 @@ export async function transfer(request:Request, workspace:string, item:Item, des
   let completed = 0;
   for (const file of sources) {
     const path = file.path, ifVersion = String(file.version);
-    const target = destination && destination+path.slice(item.path.length);
+    const target = destination && movedPath(item,destination,path);
     try {
       if (target) {
         const response = await request("files",{workspace,path});
         if (response.headers.get("x-file-version") !== ifVersion) throw new Error("Источник изменён");
         // Omitting ifVersion creates only at a vacant path (even after a deletion).
         const put = await request("files",{workspace,path:target},{
-          method:"PUT",body:await response.blob(),headers:{"Content-Type":contentType(file.type)},
+          method:"PUT",body:await response.blob(),headers:{"Content-Type":contentType[file.type]},
         });
         const saved = await put.json();
         if (put.status!==201 || saved.path!==target || saved.type!==file.type || saved.size!==file.size ||

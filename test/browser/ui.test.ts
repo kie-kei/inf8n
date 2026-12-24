@@ -57,7 +57,9 @@ test("read-only Markdown stays literal; images open separately with authorizatio
   await page.getByRole("button",{name:"doc.md",exact:true}).click();
   const source = page.getByLabel("Текст документа");
   for (const line of doc.split("\n").filter(Boolean)) await source.getByText(line,{exact:true}).waitFor();
-  assert.equal(await source.getAttribute("contenteditable"),"false");
+  const before = await source.innerText();
+  await source.press("x");
+  assert.equal(await source.innerText(),before);
   assert.equal(await page.locator("article img,article a").count(),0);
   assert.equal(await page.getByRole("button",{name:"Сохранить"}).count(),0);
   assert.deepEqual(network,[]);
@@ -200,8 +202,8 @@ test("focus refreshes clean text, warns before save on conflicts and preserves d
   await a.run('sdk.delete("default","a");sdk.commit("remove")');
   await focus();
   await page.getByText(/Файл удалён/).waitFor();
+  await source.press("x");
   assert.equal(await source.innerText(),"changed");
-  assert.equal(await source.getAttribute("contenteditable"),"false");
 });
 
 test("PDF download preserves bytes, switching revokes URL and fake PDF stays inert",async t=>{
@@ -296,6 +298,8 @@ test("folder move scans every page before mutation; failed copy never deletes th
   await a.run('for(let i=0;i<99;i++) sdk.write("default","m"+i,"x");sdk.write("default","z/other","other");sdk.commit("many")');
   const page = await browserPage(t);
   await login(page,url,admin);
+  await page.getByText("first",{exact:true}).click();
+  await page.getByText("one",{exact:true}).waitFor();
   const rename = async (target:string)=>{
     await page.getByText("a",{exact:true}).click({button:"right"});
     page.once("dialog",d=>d.accept(target));
@@ -312,10 +316,13 @@ test("folder move scans every page before mutation; failed copy never deletes th
     const req = route.request();
     if (req.method()==="PUT" && req.url().includes("second")) {
       await route.fetch();
+      await page.evaluate(()=>window.dispatchEvent(new Event("focus")));
       await route.abort();
     } else await route.continue();
   });
+  const refreshed = page.waitForResponse(r=>r.status()===404 && r.url().includes("first"));
   await rename("b");
+  await refreshed;
   await page.getByText(/a\/second.*b\/second/).waitFor();
   assert.deepEqual(writes,["PUT b/first","DELETE a/first","PUT b/second"]);
   for (const path of ["a/second","b/second"]) {
@@ -369,22 +376,30 @@ test("editor shortcuts stay local; no-op save does not create a revision",async 
   await login(page,url,admin);
   await page.getByText("a",{exact:true}).click();
   const source = page.getByLabel("Текст документа");
-  await source.press("ControlOrMeta+f");
-  await page.locator("article input[name=search]").waitFor();
-  await page.keyboard.press("Escape");
   await source.press("End");
   await source.press("x");
   await source.press("ControlOrMeta+z");
   assert.equal(await source.innerText(),"one");
-  assert.equal(await source.evaluate(el=>el.dispatchEvent(new KeyboardEvent("keydown",{
-    key:"/",ctrlKey:true,cancelable:true,bubbles:true,
-  }))),true);
+  const slash = page.waitForEvent("console",msg=>msg.text()==="free shortcut");
+  await page.evaluate(()=>{
+    window.addEventListener("keydown",event=>{
+      if (event.key==="/" && !event.defaultPrevented) console.log("free shortcut");
+    });
+  });
+  await source.press("ControlOrMeta+/");
+  await slash;
   await source.press("ControlOrMeta+s");
   await source.press("ControlOrMeta+Shift+z");
   assert.equal(await source.innerText(),"onex");
   await source.press("ControlOrMeta+s");
   await page.getByText("v2",{exact:true}).waitFor();
   assert.equal((await (await api("history")).json()).headRev,2);
+  await source.press("ControlOrMeta+f");
+  await page.keyboard.type("ne");
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Escape");
+  await page.keyboard.insertText("ff");
+  assert.equal(await source.innerText(),"offx");
 });
 
 test("scroll and caret survive save; deleted draft stays copyable without recreating the file",async t=>{
@@ -452,6 +467,62 @@ test("upload respects confirmed version; rename preserves category, delete can b
   await upload("again");
   await file.waitFor();
   assert.equal(await (await api("files?workspace=default&path=a.txt")).text(),"again");
+});
+
+test("undo during PUT keeps unload protection, then undoing a deleted draft locks the text",async t=>{
+  const {start,url,admin} = await sdkServer(t);
+  await (await start()).run('sdk.write("default","a","base");sdk.commit("init")');
+  const page = await browserPage(t);
+  await login(page,url,admin);
+  await page.getByText("a",{exact:true}).click();
+  const source = page.getByLabel("Текст документа");
+  await source.press("End");
+  await source.press("x");
+  const pending = Promise.withResolvers<void>();
+  await page.route("**/api/files?*",async route=>{
+    if (route.request().method()==="PUT") await pending.promise;
+    await route.continue();
+  });
+  const put = page.waitForRequest(r=>r.method()==="PUT");
+  await source.press("ControlOrMeta+s");
+  await put;
+  try {
+    await source.press("ControlOrMeta+z");
+    assert.equal(await source.innerText(),"base");
+    const unloading = page.waitForEvent("dialog");
+    await page.close({runBeforeUnload:true});
+    const warning = await unloading;
+    assert.equal(warning.type(),"beforeunload");
+    await warning.dismiss();
+  } finally { pending.resolve(); }
+  await page.getByText("v2",{exact:true}).waitFor();
+  await (await start()).run('sdk.delete("default","a");sdk.commit("remove")');
+  await page.evaluate(()=>window.dispatchEvent(new Event("focus")));
+  await page.getByText(/Файл удалён/).waitFor();
+  await source.press("ControlOrMeta+Shift+z");
+  await source.press("y");
+  assert.equal(await source.innerText(),"basex");
+});
+
+test("multi-file drop continues after replacing the open file", async t=>{
+  const {start,url,admin,api} = await sdkServer(t);
+  await (await start()).run('sdk.write("default","a","old");sdk.commit("init")');
+  const page = await browserPage(t);
+  await login(page,url,admin);
+  const tree = page.getByRole("navigation");
+  await tree.getByText("a",{exact:true}).click();
+  await page.getByText("old").waitFor();
+  const dataTransfer = await page.evaluateHandle(()=>{
+    const dt = new DataTransfer();
+    dt.items.add(new File(["new"],"a"));
+    dt.items.add(new File(["second"],"b"));
+    return dt;
+  });
+  page.once("dialog",d=>d.accept());
+  await tree.dispatchEvent("drop",{dataTransfer});
+  await page.getByText("new",{exact:true}).waitFor();
+  await tree.getByText("b",{exact:true}).waitFor();
+  assert.equal(await (await api("files?workspace=default&path=b")).text(),"second");
 });
 
 test("same bytes as plain text then Markdown, historical preview and rollback to empty", async t => {

@@ -1,7 +1,6 @@
 import { randomBytes } from "node:crypto";
 import type { ServerResponse } from "node:http";
 import { readFileSync } from "node:fs";
-import { readerStyles } from "./reader.ts";
 
 // Only the UI needs the client build; CLI and API consumers do not.
 let bundle: string | undefined;
@@ -18,7 +17,7 @@ export function showUI(res: ServerResponse) {
   res.end(`<!doctype html><html lang="ru"><head>
 <meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>inf8n · Библиотека</title>
-<style>${readerStyles}
+<style>
 *{box-sizing:border-box}
 :root{--ink:#1f3130;--muted:#697776;--green:#00695c;--rule:#dfe4df;--paper:#f6f7f3}
 body{margin:0;color:var(--ink);font:15px/1.5 system-ui,sans-serif}
@@ -140,7 +139,7 @@ article{max-width:820px;margin:auto;padding:clamp(20px,5vw,62px)}
 <nav aria-label="Файлы" id="list"></nav>
 <button id="page" hidden>Показать ещё</button>
 </aside>
-<div id="resize" role="separator" aria-orientation="vertical" aria-label="Ширина дерева" aria-valuemin="210" aria-valuemax="650" tabindex="0"></div>
+<div id="resize" role="separator" aria-orientation="vertical" aria-label="Ширина дерева" tabindex="0"></div>
 <main><div id="bar"><span id="path"></span><small id="version"></small><div id="tools" hidden><button id="smaller" aria-label="Уменьшить шрифт">A−</button><button id="larger" aria-label="Увеличить шрифт">A+</button>
 <label><input id="wrap" type="checkbox" checked>Перенос строк</label></div>
 <small id="dirty" hidden>Не сохранено</small><button id="save" hidden>Сохранить</button></div>
