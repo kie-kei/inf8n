@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { createIndex } from "./indexing.ts";
 import { summarizeRevisions } from "./revisions.ts";
+import { ApiError } from "./validation.ts";
 
 const databaseName = "inf8n.sqlite";
 
@@ -33,7 +34,7 @@ const migrations = [
     ) STRICT;`,
   `ALTER TABLE tokens ADD COLUMN revoked_at TEXT;
     CREATE VIEW active_tokens AS
-      SELECT id, role, token_hash FROM tokens WHERE revoked_at IS NULL;`,
+      SELECT id, name, role, token_hash FROM tokens WHERE revoked_at IS NULL;`,
   `CREATE TABLE path_rules (
       workspace_id INTEGER NOT NULL REFERENCES workspaces(id),
       path TEXT NOT NULL,
@@ -118,9 +119,12 @@ export function transaction<T>(db: DatabaseSync, fn: () => T): T {
   }
 }
 
-export function issueToken(db: DatabaseSync, role: "admin" | "agent" | "reader") {
+export function issueToken(db: DatabaseSync, role: "admin" | "agent" | "reader", name: string) {
   const token = "inf8n_" + randomBytes(32).toString("base64url");
-  const result = db.prepare("INSERT INTO tokens(role, token_hash) VALUES (?, ?)").run(role, digest(token));
+  const result = db.prepare(`
+    INSERT INTO tokens(name, role, token_hash) VALUES (?, ?, ?) ON CONFLICT(name) DO NOTHING
+  `).run(name, role, digest(token));
+  if (!result.changes) throw new ApiError(409, "TOKEN_NAME_EXISTS");
   return { id: Number(result.lastInsertRowid), token };
 }
 
@@ -140,6 +144,7 @@ export function initialize(dataDir: string) {
       ) STRICT;
       CREATE TABLE tokens (
         id INTEGER PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE,
         token_hash TEXT NOT NULL UNIQUE,
         role TEXT NOT NULL CHECK (role IN ('admin', 'agent', 'reader'))
       ) STRICT;
@@ -153,13 +158,10 @@ export function initialize(dataDir: string) {
       PRAGMA user_version = 1;
     `);
     const workspace = "default";
-    const ws = db.prepare("INSERT INTO workspaces(name) VALUES (?)").run(workspace);
-    const admin = issueToken(db, "admin");
-    const agent = issueToken(db, "agent");
-    db.prepare("INSERT INTO workspace_grants(token_id, workspace_id, access) VALUES (?, ?, 'rw')")
-      .run(agent.id, ws.lastInsertRowid);
+    db.prepare("INSERT INTO workspaces(name) VALUES (?)").run(workspace);
+    const admin = issueToken(db, "admin", "admin");
     db.exec("COMMIT");
-    return { workspace, adminToken: admin.token, agentToken: agent.token };
+    return { workspace, adminToken: admin.token };
   } finally {
     db.close(); // SQLite rolls back any uncommitted transaction on close.
   }

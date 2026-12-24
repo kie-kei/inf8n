@@ -37,7 +37,7 @@ test("REST publishes an explicit snapshot with no Bearer or path needed to read 
 
 async function publisher(server: Awaited<ReturnType<typeof sdkServer>>) {
   const grant = {workspace:"default",access:"rw",publish:true};
-  const creds = await (await server.api("tokens","POST",{role:"agent",grants:[grant]})).json();
+  const creds = await (await server.api("tokens","POST",{name:"extra-agent", role:"agent",grants:[grant]})).json();
   return {...await server.start(creds.token),...creds};
 }
 
@@ -108,7 +108,7 @@ test("permission, staged create/change/delete and version-specific MIME checks l
   const admin = await start();
   await admin.run(`${write}"# Title");sdk.commit("report")`);
   const writer = await publisher(server);
-  const reader = await (await api("tokens","POST",{role:"reader",grants:[{workspace:"default",access:"ro"}]})).json();
+  const reader = await (await api("tokens","POST",{name:"extra-reader", role:"reader",grants:[{workspace:"default",access:"ro"}]})).json();
   for (const token of [agent,reader.token]) {
     assert.equal((await api("publish","POST",{...doc,rev:1},token)).status,403);
     await (await start(token)).run(publish,"FORBIDDEN");

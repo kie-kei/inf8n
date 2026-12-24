@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { blobsFor } from "./cas.ts";
 import { visibleFile, needsOverlay, type Snapshot } from "./staging.ts";
 import { authorize, type authenticate } from "./access.ts";
+import { versionAuthor } from "./files.ts";
 import { options, page } from "./pages.ts";
 import { filePath, input } from "./validation.ts";
 
@@ -52,7 +53,7 @@ const visible = `
 function matches(table: "files_fts" | "delta_fts", excludeShadow: boolean) {
   // A local hit count avoids IDF statistics from other users' documents.
   return `
-    SELECT w.name AS workspace, p.path AS path,
+    SELECT w.name AS workspace, p.workspace_id, p.path AS path,
       substr(snippet(${table},0,'[',']','…',18),1,512) AS snippet,
       (length(highlight(${table},0,'[',']')) - length(body))/2 AS score
     FROM ${table} JOIN ${table === "files_fts" ? "search_paths" : "shadow"} p ON ${table}.rowid=p.id
@@ -74,10 +75,17 @@ export function search(db: DatabaseSync, user: ReturnType<typeof authenticate>, 
   const scope = { $ws:workspaceId, $dir:dir, $admin:Number(user.role==="admin"), $token:user.id };
   const delta = !!snapshot && needsOverlay(db,snapshot);
   if (delta) indexDelta(db, snapshot, scope);
+  // Resolve only the ranked page, against the same snapshot used for snippets.
+  const source = delta ? "visible_files" : "current_files";
   const rows = db.prepare(`
-    ${matches("files_fts",delta)}
-    ${delta ? "UNION ALL " + matches("delta_fts",false) : ""}
-    ORDER BY score DESC, workspace, path LIMIT $limit OFFSET $offset
+    WITH hits AS MATERIALIZED (
+      ${matches("files_fts",delta)}
+      ${delta ? "UNION ALL " + matches("delta_fts",false) : ""}
+      ORDER BY score DESC, workspace, path LIMIT $limit OFFSET $offset
+    )
+    SELECT workspace, path, snippet, score, version, ${versionAuthor}
+    FROM hits JOIN ${source} USING (workspace_id, path)
+    ORDER BY score DESC, workspace, path
   `).iterate({...scope,$match:match,$limit:limit+1,$offset:offset});
   return page(rows,limit,offset);
 }

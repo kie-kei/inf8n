@@ -6,9 +6,9 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { init, invokeCli, serve, tempDir } from "./harness.ts";
 
-function checkTokenList(list: { tokens: { id: number; role: string; grants: unknown[] }[] }, secrets: string[]) {
+function checkTokenList(list: { tokens: { id: number; name: string; role: string; grants: unknown[] }[] }, secrets: string[]) {
   for (const secret of secrets) assert.ok(!JSON.stringify(list).includes(secret));
-  for (const item of list.tokens) assert.deepEqual(Object.keys(item).sort(), ["grants", "id", "role"]);
+  for (const item of list.tokens) assert.deepEqual(Object.keys(item).sort(), ["grants", "id", "name", "role"]);
   return list.tokens;
 }
 
@@ -55,12 +55,74 @@ test("only admins create workspaces; pagination counts visible workspaces only",
   assert.equal((await api(agent, "tree?workspace=aaa")).status, 404);
 });
 
+test("REST requires a complete 1–64 character token name and preserves names across restart", async (t) => {
+  const { api, admin, agent, restart } = await setup(t);
+  const issue = (role: string, name: unknown) => api(admin, "tokens", "POST", { role, name });
+  for (const name of [undefined, null, 1, "", "a".repeat(65), " a", "a ", "a b", "A", "я", "a.b", "a\n", "a\0"]) {
+    assert.equal((await issue("agent", name)).status, 400, JSON.stringify(name));
+  }
+  const names = ["x", "z".repeat(64), "reader_1-2"];
+  for (const [index, role] of ["admin", "agent", "reader"].entries()) {
+    assert.equal((await issue(role, names[index])).status, 201);
+  }
+  await restart();
+  const entries = checkTokenList(await (await api(admin, "tokens")).json(), [admin, agent]);
+  assert.deepEqual(entries.map(entry => entry.name), ["admin", "agent", ...names]);
+});
+
+test("concurrent issuance reserves one name across roles and workspaces, even after revocation", async (t) => {
+  const { dir, api, admin, agent, restart } = await setup(t);
+  assert.equal((await api(admin, "workspaces", "POST", { name: "work" })).status, 201);
+  const peer = await serve(t, dir);
+  const reader = { name: "shared", role: "reader", grants: [{ workspace: "work", access: "ro" }] };
+  const writer = { name: "shared", role: "agent", grants: [{ workspace: "default", access: "rw" }] };
+  const results = await Promise.all([
+    api(admin, "tokens", "POST", writer),
+    fetch(peer.url + "/api/tokens", {
+      method: "POST",
+      headers: { authorization: `Bearer ${admin}`, "content-type": "application/json" },
+      body: JSON.stringify(reader),
+    }),
+  ]);
+  assert.deepEqual(results.map(r => r.status).sort(), [201, 409]);
+  const winner = await results.find(r => r.status === 201)!.json();
+  const names = async () => checkTokenList(await (await api(admin, "tokens")).json(),
+    [admin, agent, winner.token]).map(entry => entry.name);
+  assert.deepEqual(await names(), ["admin", "agent", "shared"]);
+  assert.equal((await api(admin, "tokens?id=" + winner.id, "DELETE")).status, 200);
+  await restart();
+  assert.equal((await api(admin, "tokens", "POST", { name: "shared", role: "admin" })).status, 409);
+  assert.deepEqual(await names(), ["admin", "agent"]);
+});
+
+test("CLI requires a valid unused name for every role and issues no credentials on failure", async (t) => {
+  const { dir, api, admin, agent } = await setup(t);
+  const create = (role: string, ...args: string[]) =>
+    invokeCli(["token", "create", "--data-dir", dir, "--role", role, ...args], { INF8N_TOKEN: admin });
+  for (const role of ["admin", "agent", "reader"]) {
+    const missing = create(role);
+    assert.equal(missing.status, 1);
+    assert.equal(missing.stdout, "");
+  }
+  for (const name of ["", "Admin", "a".repeat(65), "admin", "agent"]) {
+    const rejected = create("reader", "--name", name);
+    assert.equal(rejected.status, 1);
+    assert.equal(rejected.stdout, "");
+    assert.doesNotMatch(rejected.stderr, /inf8n_[\w-]{43}/);
+  }
+  const created = create("admin", "--name", "another-admin");
+  assert.equal(created.status, 0, created.stderr);
+  const { token } = JSON.parse(created.stdout);
+  const entries = checkTokenList(await (await api(token, "tokens")).json(), [admin, agent, token]);
+  assert.deepEqual(entries.map(entry => entry.name), ["admin", "agent", "another-admin"]);
+});
+
 test("token grants are atomic, deny by default and separate publish from write", async (t) => {
   const { api, admin, agent } = await setup(t);
-  const issue = (role: string, grants: unknown[]) => api(admin, "tokens", "POST", { role, grants });
+  const issue = (role: string, grants: unknown[]) => api(admin, "tokens", "POST", { name: `test-${role}`, role, grants });
   const grant = { workspace: "default", access: "rw" };
   assert.equal((await api(agent, "tokens")).status, 403);
-  assert.equal((await api(agent, "tokens", "POST", { role: "admin" })).status, 403);
+  assert.equal((await api(agent, "tokens", "POST", { name: "other", role: "admin" })).status, 403);
   for (const bad of [
     issue("reader", [grant]), issue("admin", [grant]), issue("owner", []),
     issue("agent", [grant, grant]), issue("agent", [{ ...grant, access: "ro", publish: true }]),
@@ -85,7 +147,7 @@ test("token grants are atomic, deny by default and separate publish from write",
   const list = await (await api(admin, "tokens")).json();
   const entries = checkTokenList(list, [admin, agent, token]);
   assert.deepEqual(entries.find(entry => entry.id === id), {
-    id, role: "agent", grants: [grants[0], { ...grants[1], publish: false }],
+    id, name: "test-agent", role: "agent", grants: [grants[0], { ...grants[1], publish: false }],
   });
   const reader = await (await issue("reader", [{ ...grant, access: "ro" }])).json();
   assert.equal((await api(reader.token, "files?workspace=default&path=x")).status, 200);
@@ -94,8 +156,8 @@ test("token grants are atomic, deny by default and separate publish from write",
 
 test("revoked tokens stop working across restarts, IDs are not reused", async (t) => {
   const { admin, agent, api, restart } = await setup(t);
-  const issue = () => api(admin, "tokens", "POST", { role: "admin" }).then(r => r.json());
-  const other = await issue();
+  const issue = (name: string) => api(admin, "tokens", "POST", { name, role: "admin" }).then(r => r.json());
+  const other = await issue("other");
   const revoke = (caller: string) => api(caller, "tokens?id=" + other.id, "DELETE");
   assert.equal((await revoke(agent)).status, 403);
   assert.equal((await api(other.token, "tokens")).status, 200);
@@ -114,7 +176,9 @@ test("revoked tokens stop working across restarts, IDs are not reused", async (t
   assert.equal((await api(admin, "tokens?id=" + last.id, "DELETE")).status, 409);
   await restart();
   assert.equal((await api(other.token, "files?workspace=default&path=a", "PUT", "no")).status, 401);
-  assert.notEqual((await issue()).id, other.id);
+  const next = await issue("next");
+  assert.ok(next.token);
+  assert.notEqual(next.id, other.id);
 });
 
 test("local token CLI shares live permissions with REST and never lists secrets", async (t) => {
@@ -123,14 +187,14 @@ test("local token CLI shares live permissions with REST and never lists secrets"
     invokeCli(["token", ...args, "--data-dir", dir], { INF8N_TOKEN: caller });
   assert.equal(local(agent, "list").status, 1);
   const grants = [{ workspace: "default", access: "ro" }];
-  const created = local(admin, "create", "--role", "reader", "--grants", JSON.stringify(grants));
+  const created = local(admin, "create", "--name", "local", "--role", "reader", "--grants", JSON.stringify(grants));
   assert.equal(created.status, 0, created.stderr);
   const { token, id } = JSON.parse(created.stdout);
   assert.ok(!created.stderr.includes(token));
   const list = local(admin, "list");
   assert.equal(list.status, 0, list.stderr);
   const entries = checkTokenList(JSON.parse(list.stdout), [admin, agent, token]);
-  assert.ok(entries.some(entry => entry.id === id));
+  assert.ok(entries.some(entry => entry.id === id && entry.name === "local"));
   assert.equal((await api(token, "tree?workspace=default")).status, 200);
   assert.equal(local(agent, "revoke", String(id)).status, 1);
   const revoke = local(admin, "revoke", String(id));
@@ -192,7 +256,7 @@ test("CLI binary transfers obey per-workspace rules and do not expose hidden pat
   const { api, admin, agent, url } = await setup(t);
   await api(admin, "workspaces", "POST", { name: "work" });
   const grants = ["default", "work"].map(workspace => ({ workspace, access: "rw" }));
-  const issued = await api(admin, "tokens", "POST", { role: "agent", grants });
+  const issued = await api(admin, "tokens", "POST", { name: "transfer", role: "agent", grants });
   const { token } = await issued.json();
   const rules = [
     { path: "sources", scope: "subtree", mode: "append-only" },
@@ -235,7 +299,7 @@ test("CLI binary transfers obey per-workspace rules and do not expose hidden pat
 test("revoking a token during upload prevents the final write", async (t) => {
   const { api, admin, url } = await setup(t);
   const grant = { workspace: "default", access: "rw" };
-  const issued = await api(admin, "tokens", "POST", { role: "agent", grants: [grant] });
+  const issued = await api(admin, "tokens", "POST", { name: "upload", role: "agent", grants: [grant] });
   const { id, token } = await issued.json();
   const route = "files?workspace=default&path=inflight.bin";
   const upload = request(url + "/api/" + route, {

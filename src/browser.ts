@@ -87,6 +87,10 @@ function browser() {
     }
   }
 
+  function versionLabel(version: string, author: string) {
+    return "v" + version + " · " + author;
+  }
+
   async function save() {
     const doc = opened;
     if (!doc?.source?.dirty || role !== "admin") return;
@@ -98,7 +102,7 @@ function browser() {
         method:"PUT",body:text.toString(),headers:{"Content-Type":contentType[doc.type]},
       });
       doc.version = String(result.version);
-      byId("version").textContent = "v" + doc.version;
+      byId("version").textContent = versionLabel(doc.version,result.author);
       doc.source.confirm(text);
     } finally {
       doc.saving = false;
@@ -197,9 +201,10 @@ function browser() {
     byId("path").textContent = path;
     const version = response.headers.get("x-file-version")!;
     opened = {path,version,type};
-    byId("version").textContent = "v" + version;
+    const label = versionLabel(version,response.headers.get("x-file-author")!);
+    byId("version").textContent = label;
     if (content instanceof Blob) {
-      opened.release = await viewer(article,path,content,version);
+      opened.release = await viewer(article,path,content,label);
     } else {
       article.className = "source";
       byId("tools").hidden = false;
@@ -342,8 +347,8 @@ function browser() {
 
   type Target = {targetRev:number, expectedHead:number};
 
-  function caption(item: {createdAt:string,authorRole:string,tokenId:number}) {
-    return item.createdAt + " · " + item.authorRole + " #" + item.tokenId;
+  function caption(item: {createdAt:string,author:string,authorRole:string,tokenId:number}) {
+    return item.createdAt + " · " + item.author + " · " + item.authorRole + " #" + item.tokenId;
   }
 
   function continuation(label: string, load: () => Promise<void>) {

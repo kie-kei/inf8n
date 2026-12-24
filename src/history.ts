@@ -12,7 +12,7 @@ import { ApiError, filePath, input, object } from "./validation.ts";
 
 type Viewer = ReturnType<typeof authenticate>;
 
-// Never include global messages, parent links or authors in a restricted view.
+// Restricted views expose author names, not token IDs, roles, global messages or parent links.
 function* headers(db: DatabaseSync, user: Viewer, range: { head: number } | { rev: number }, limit: number, offset: number) {
   const admin = user.role === "admin";
   const visibility = admin ? "" : `AND EXISTS (
@@ -27,10 +27,10 @@ function* headers(db: DatabaseSync, user: Viewer, range: { head: number } | { re
       THEN substr(r.message,1,8192) || '…' ELSE r.message END AS message,
     octet_length(r.message) > ${outputLimit/8} AS shortened, r.summary` : "";
   const rows = db.prepare(`
-    SELECT r.id AS rev, r.created_at AS createdAt
+    SELECT r.id AS rev, r.created_at AS createdAt, t.name AS author
       ${metadata}
     FROM revisions r
-    ${admin ? "JOIN tokens t ON t.id = r.token_id" : ""}
+    JOIN tokens t ON t.id = r.token_id
     WHERE r.id ${"rev" in range ? "=" : "<="} ? ${visibility}
     ORDER BY r.id DESC LIMIT ? OFFSET ?
   `).iterate("rev" in range ? range.rev : range.head, ...(admin ? [] : [user.id]), limit, offset);

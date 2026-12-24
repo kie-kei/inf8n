@@ -106,7 +106,10 @@ test("admin edits protected Markdown from search; stale tab keeps draft, rejects
 
 test("history details, stale HEAD rejection and confirmed workspace rollback refresh search", async t => {
   const {start,url,admin,agent,api} = await sdkServer(t);
-  const a = await start();
+  const researcher = await (await api("tokens","POST",{
+    name:"researcher",role:"agent",grants:[{workspace:"default",access:"rw"}],
+  })).json();
+  const a = await start(researcher.token);
   await a.run('sdk.write("default","a.md","# Orange"); sdk.commit("First"); sdk.write("default","a.md","# Green"); sdk.commit("Second")');
   const page = await browserPage(t);
   await login(page,url,agent);
@@ -120,8 +123,12 @@ test("history details, stale HEAD rejection and confirmed workspace rollback ref
   await page.getByText("Ничего не найдено").waitFor();
   async function history() {
     await page.getByRole("button",{name:"История"}).click();
-    await page.getByRole("button",{name:/First/}).click();
+    const first = page.getByRole("button",{name:/First/});
+    const caption = /\d{4}-\d{2}-\d{2}.* · researcher · agent #3$/;
+    assert.match(await first.innerText(),caption);
+    await first.click();
     await page.getByText("default/a.md",{exact:true}).waitFor();
+    await page.getByText(caption).waitFor();
   }
   page.on("dialog", async dialog=>{await dialog.accept();});
   await history();
@@ -137,13 +144,14 @@ test("history details, stale HEAD rejection and confirmed workspace rollback ref
 });
 
 test("pending save keeps later input and guards navigation until save, discard or cancel", async t => {
-  const {start,url,admin,api} = await sdkServer(t);
-  await (await start()).run('sdk.write("default","a.md","ab");sdk.write("default","b","other");sdk.commit("init")');
+  const {start,url,admin,agent,api} = await sdkServer(t);
+  await (await start(agent)).run('sdk.write("default","a.md","ab");sdk.write("default","b","other");sdk.commit("init")');
   const page = await browserPage(t);
   await login(page,url,admin);
   await page.getByText("a.md",{exact:true}).click();
   const source = page.getByLabel("Текст документа");
   await source.press("Home");
+  await page.getByText("v1 · agent",{exact:true}).waitFor();
   await source.press("ArrowRight");
   await page.keyboard.insertText("1");
   const pending = Promise.withResolvers<void>(), sent = Promise.withResolvers<void>();
@@ -158,7 +166,7 @@ test("pending save keeps later input and guards navigation until save, discard o
   await sent.promise;
   await page.keyboard.insertText("2");
   pending.resolve();
-  await page.getByText("v2",{exact:true}).waitFor();
+  await page.getByText("v2 · admin",{exact:true}).waitFor();
   await page.keyboard.insertText("3");
   assert.equal(await source.innerText(),"a123b");
   await page.getByText("Не сохранено").waitFor();
@@ -234,7 +242,7 @@ test("PDF download preserves bytes, switching revokes URL and fake PDF stays ine
   assert.equal(file.suggestedFilename(),"real.bin");
   assert.deepEqual(await readFile(await file.path()),pdf);
   await page.getByText("fake.pdf",{exact:true}).click();
-  await page.getByText(/байт/).waitFor();
+  await page.getByText(/байт · v2 · admin$/).waitFor();
   assert.equal(await page.locator("article iframe,article img,article svg").count(),0);
   assert.equal(await page.evaluate(async url=>fetch(url).then(()=>true,()=>false),src!),false);
 });
@@ -398,7 +406,7 @@ test("editor shortcuts stay local; no-op save does not create a revision",async 
   await source.press("ControlOrMeta+Shift+z");
   assert.equal(await source.innerText(),"onex");
   await source.press("ControlOrMeta+s");
-  await page.getByText("v2",{exact:true}).waitFor();
+  await page.getByText("v2 · admin",{exact:true}).waitFor();
   assert.equal((await (await api("history")).json()).headRev,2);
   await source.press("ControlOrMeta+f");
   await page.keyboard.type("ne");
@@ -421,7 +429,7 @@ test("scroll and caret survive save; deleted draft stays copyable without recrea
   await line.waitFor();
   const before = (await line.boundingBox())!.y;
   await source.press("ControlOrMeta+s");
-  await page.getByText("v2",{exact:true}).waitFor();
+  await page.getByText("v2 · admin",{exact:true}).waitFor();
   assert.equal((await line.boundingBox())!.y,before);
   await page.keyboard.insertText("y");
   await (await start()).run('sdk.delete("default","a");sdk.commit("remove")');
@@ -501,7 +509,7 @@ test("undo during PUT keeps unload protection, then undoing a deleted draft lock
     assert.equal(warning.type(),"beforeunload");
     await warning.dismiss();
   } finally { pending.resolve(); }
-  await page.getByText("v2",{exact:true}).waitFor();
+  await page.getByText("v2 · admin",{exact:true}).waitFor();
   await (await start()).run('sdk.delete("default","a");sdk.commit("remove")');
   await page.evaluate(()=>window.dispatchEvent(new Event("focus")));
   await page.getByText(/Файл удалён/).waitFor();

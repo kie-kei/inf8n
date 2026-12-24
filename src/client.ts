@@ -85,7 +85,7 @@ export async function remote(command: "start" | "run" | "push" | "pull", args: s
   const response = await request(values, "/api/files", { workspace, path });
   await download(response, localPath);
   return {
-    path, version: Number(response.headers.get("x-file-version")),
+    path, version: Number(response.headers.get("x-file-version")), author: response.headers.get("x-file-author"),
     size: Number(response.headers.get("content-length")), type: response.headers.get("x-file-type"),
   };
 }

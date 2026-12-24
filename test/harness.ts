@@ -32,10 +32,17 @@ function init(dir: string) {
   const credentials = JSON.parse(result.stdout);
   assert.equal(credentials.workspace, "default");
   assert.match(credentials.adminToken, /^inf8n_[\w-]{43}$/);
-  assert.match(credentials.agentToken, /^inf8n_[\w-]{43}$/);
-  assert.notEqual(credentials.adminToken, credentials.agentToken);
   assert.doesNotMatch(result.stderr, /inf8n_[\w-]{43}/);
-  return credentials as { adminToken: string; agentToken: string };
+  const { adminToken } = credentials;
+  const issued = invokeCli([
+    "token", "create", "--data-dir", dir, "--role", "agent", "--name", "agent",
+    "--grants", JSON.stringify([{ workspace: "default", access: "rw" }]),
+  ], { INF8N_TOKEN: adminToken });
+  assert.equal(issued.status, 0, issued.stderr);
+  const { token: agentToken } = JSON.parse(issued.stdout);
+  assert.match(agentToken, /^inf8n_[\w-]{43}$/);
+  assert.notEqual(adminToken, agentToken);
+  return { adminToken, agentToken } as { adminToken: string; agentToken: string };
 }
 
 async function serve(t: TestContext, dir: string, env: NodeJS.ProcessEnv = {}) {

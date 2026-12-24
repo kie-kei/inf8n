@@ -24,10 +24,14 @@ export function checkPathConflicts(db: DatabaseSync, workspaceId: number, path: 
   if (child) throw new ApiError(409, "PATH_CONFLICT");
 }
 
+// Resolve against all tokens, including revoked ones. A staged row has no version.
+export const versionAuthor = `(SELECT t.name FROM revisions r JOIN tokens t ON t.id = r.token_id
+  WHERE r.id = version) AS author`;
+
 export function latestFile(db: DatabaseSync, workspaceId: number, path: string, rev = Number.MAX_SAFE_INTEGER) {
   // Select before checking hash: a tombstone must mask earlier versions.
   return db.prepare(`
-    SELECT version, hash, type, size FROM file_revisions
+    SELECT version, hash, type, size, ${versionAuthor} FROM file_revisions
     WHERE workspace_id = ? AND path = ? AND version <= ?
     ORDER BY version DESC LIMIT 1
   `).get(workspaceId, path, rev);
@@ -37,7 +41,7 @@ export function readFile(db: DatabaseSync, workspaceId: number, path: string, re
   if (rev !== undefined) requireSnapshot(db, rev);
   const row = latestFile(db, workspaceId, path, rev);
   if (row?.hash == null) throw new ApiError(404, "NOT_FOUND");
-  return { hash: String(row.hash), type: String(row.type), size: Number(row.size), version: Number(row.version) };
+  return { hash: String(row.hash), type: String(row.type), size: Number(row.size), version: Number(row.version), author: String(row.author) };
 }
 
 interface TreeOptions {
@@ -62,7 +66,7 @@ export function tree(db: DatabaseSync, workspaceId: number, options: TreeOptions
   const source = overlay ? "visible_files" :
     "current_files JOIN file_revisions USING (workspace_id, path, version)";
   const rows = db.prepare(`
-    SELECT path, type, size, version FROM ${source}
+    SELECT path, type, size, version, ${versionAuthor} FROM ${source}
     WHERE ${conditions.join(" AND ")}
     ORDER BY path LIMIT ? OFFSET ?
   `).iterate(...args, limit + 1, offset);

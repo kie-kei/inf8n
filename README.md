@@ -29,7 +29,19 @@ docker compose run --rm -T inf8n init --data-dir /data/inf8n
 ```
 
 > [!IMPORTANT]
-> Save both tokens now. The server shows them only once. Keep `adminToken` private and give agents only `agentToken`.
+> `init` creates the `default` workspace and only one token, for the administrator named `admin`. Save `adminToken` now. It’s shown only once. Never give it to agents.
+
+To give an agent named `researcher` read and write access to `default`, run this in Bash:
+
+```sh
+read -rs -p 'adminToken: ' INF8N_TOKEN; echo
+INF8N_TOKEN="$INF8N_TOKEN" docker compose run --rm -T -e INF8N_TOKEN inf8n \
+  token create --data-dir /data/inf8n --name researcher --role agent \
+  --grants '[{"workspace":"default","access":"rw"}]'
+unset INF8N_TOKEN
+```
+
+Save the returned `token` and give it only to that agent.
 
 ### 2. Start and verify
 
@@ -63,12 +75,28 @@ npm run build
 node src/cli.ts init --data-dir ./data
 ```
 
-Save both tokens. Use `adminToken` to sign in and `agentToken` for agents.
+Save `adminToken` for sign-in. In Bash, issue a separate agent token and start the server. Give the agent only the returned `token`.
 
 ```sh
+read -rs -p 'adminToken: ' INF8N_TOKEN; echo
+INF8N_TOKEN="$INF8N_TOKEN" node src/cli.ts token create --data-dir ./data \
+  --name researcher --role agent --grants '[{"workspace":"default","access":"rw"}]'
+unset INF8N_TOKEN
 node src/cli.ts serve --data-dir ./data
 ```
 
 Open [127.0.0.1:8787](http://127.0.0.1:8787/) and sign in with `adminToken`. To restart the server, run only the `serve` command.
 
 </details>
+
+## Token names and authorship
+
+Every new token, regardless of role, requires a name: use `--name` in the CLI or `name` in REST. Use 1–64 lowercase letters (a–z), digits, hyphens or underscores. Names are unique across the server. You can’t rename a token or reuse its name, even after revocation.
+
+For example, to give a reader access to `default`, send `POST /api/tokens` with `Authorization: Bearer <adminToken>`, `Content-Type: application/json` and this body:
+
+```json
+{"name":"reviewer","role":"reader","grants":[{"workspace":"default","access":"ro"}]}
+```
+
+In Code Mode, `sdk.whoami()` returns the current token’s name and role. Compare `name` with `author` in the tree, file listings, search results or history. The author is whoever saved that version, including during a rollback. Unsaved changes have `null` for both `version` and `author`. On REST downloads, `X-File-Version` and `X-File-Author` describe the file version returned.

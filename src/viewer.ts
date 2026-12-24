@@ -23,7 +23,7 @@ export function download(path: string, blob: Blob) {
   setTimeout(()=>URL.revokeObjectURL(url),0);
 }
 
-export async function viewer(parent: HTMLElement, path: string, blob: Blob, version: string) {
+export async function viewer(parent: HTMLElement, path: string, blob: Blob, versionLabel: string) {
   const mime = await format(blob);
   const url = URL.createObjectURL(blob.slice(0,blob.size,mime));
   const a = link(path,url);
@@ -41,7 +41,7 @@ export async function viewer(parent: HTMLElement, path: string, blob: Blob, vers
     parent.append(img);
   } else {
     const info = document.createElement("p");
-    info.textContent = a.download + " · " + path + " · " + blob.size + " байт · v" + version;
+    info.textContent = a.download + " · " + path + " · " + blob.size + " байт · " + versionLabel;
     parent.append(info);
   }
   return () => URL.revokeObjectURL(url);

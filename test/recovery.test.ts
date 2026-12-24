@@ -23,7 +23,7 @@ test("history sees committed revisions past the snapshot but hides private heade
   const last = await reader.run("return sdk.history({limit:1,offset:1})");
   assert.equal(last.items[0].rev,1);
   assert.equal(last.nextOffset,null);
-  assert.deepEqual(Object.keys(last.items[0]).sort(),["createdAt","rev"]);
+  assert.deepEqual(Object.keys(last.items[0]).sort(),["author","createdAt","rev"]);
   const mixed = await reader.run("return sdk.history({rev:1})");
   assert.deepEqual(mixed.items,[{workspace:"default",path:"a.md",type:"markdown",size:5,kind:"created"}]);
   assert.doesNotMatch(JSON.stringify(mixed),/confidential|hidden|private|tokenId|summary|parentRev/);
@@ -111,7 +111,7 @@ test("after restart expired sessions lose staging, committed data, FTS and histo
 
 test("revoked admin cannot roll back from an already running session", async t => {
   const {start,api} = await sdkServer(t);
-  const admin = await (await api("tokens","POST",{role:"admin"})).json();
+  const admin = await (await api("tokens","POST",{name:"extra-admin", role:"admin"})).json();
   const revoked = await start(admin.token);
   await revoked.run('sdk.write("default","a","important");sdk.commit("keep")');
   const pending = revoked.run(`

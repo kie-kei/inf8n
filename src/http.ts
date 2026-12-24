@@ -189,6 +189,7 @@ export function createApi(db: DatabaseSync, dataDir: string) {
       res.setHeader("Content-Type", "application/octet-stream");
       res.setHeader("Content-Length", file.size);
       res.setHeader("X-File-Version", file.version);
+      res.setHeader("X-File-Author", file.author);
       res.setHeader("X-File-Type", file.type);
       return pipeline(createReadStream(join(blobs, file.hash)), res);
     }
@@ -200,7 +201,7 @@ export function createApi(db: DatabaseSync, dataDir: string) {
         const result = changeFile(db, {
           token, workspace, path, expected, blob, contentType: req.headers["content-type"],
         });
-        return json(res, result.created ? 201 : 200, result.metadata);
+        return json(res, result.created ? 201 : 200, { ...result.metadata, author: user.name });
       } finally {
         await blob?.discard();
       }

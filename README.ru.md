@@ -29,7 +29,19 @@ docker compose run --rm -T inf8n init --data-dir /data/inf8n
 ```
 
 > [!IMPORTANT]
-> Сохраните оба токена сразу. Сервер покажет их только один раз. Храните `adminToken` в секрете, а агентам передавайте только `agentToken`.
+> Команда `init` создаёт рабочее пространство `default` и только один токен — администратора с именем `admin`. Сразу сохраните `adminToken`: он показывается только один раз. Не передавайте его агентам.
+
+Чтобы дать агенту `researcher` доступ на чтение и запись в `default`, выполните в Bash:
+
+```sh
+read -rs -p 'adminToken: ' INF8N_TOKEN; echo
+INF8N_TOKEN="$INF8N_TOKEN" docker compose run --rm -T -e INF8N_TOKEN inf8n \
+  token create --data-dir /data/inf8n --name researcher --role agent \
+  --grants '[{"workspace":"default","access":"rw"}]'
+unset INF8N_TOKEN
+```
+
+Сохраните значение поля `token` из ответа и передайте его только этому агенту.
 
 ### 2. Запуск и проверка
 
@@ -63,12 +75,28 @@ npm run build
 node src/cli.ts init --data-dir ./data
 ```
 
-Сохраните оба токена. Используйте `adminToken` для входа, а `agentToken` — для агентов.
+Сохраните `adminToken` для входа. В Bash выпустите отдельный токен для агента и запустите сервер. Передайте агенту только значение поля `token`.
 
 ```sh
+read -rs -p 'adminToken: ' INF8N_TOKEN; echo
+INF8N_TOKEN="$INF8N_TOKEN" node src/cli.ts token create --data-dir ./data \
+  --name researcher --role agent --grants '[{"workspace":"default","access":"rw"}]'
+unset INF8N_TOKEN
 node src/cli.ts serve --data-dir ./data
 ```
 
 Откройте [127.0.0.1:8787](http://127.0.0.1:8787/) и войдите с помощью `adminToken`. Для повторного запуска достаточно команды `serve`.
 
 </details>
+
+## Имена токенов и авторство
+
+Для каждого нового токена любой роли укажите имя: `--name` в CLI или поле `name` в REST. Допустимы от 1 до 64 символов: строчные латинские буквы, цифры, `-` и `_`. Имя уникально на всём сервере. Его нельзя изменить или использовать повторно даже после отзыва токена.
+
+Например, чтобы дать читателю доступ к `default`, отправьте `POST /api/tokens` с заголовками `Authorization: Bearer <adminToken>` и `Content-Type: application/json` и телом:
+
+```json
+{"name":"reviewer","role":"reader","grants":[{"workspace":"default","access":"ro"}]}
+```
+
+В Code Mode метод `sdk.whoami()` возвращает имя и роль текущего токена. Сравните `name` с полем `author` в дереве, списке файлов, поиске или истории. Автор — тот, кто сохранил версию, в том числе при откате. У несохранённых изменений `version` и `author` равны `null`. При скачивании через REST заголовки `X-File-Version` и `X-File-Author` описывают полученную версию файла.

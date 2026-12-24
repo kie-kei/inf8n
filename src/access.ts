@@ -6,10 +6,10 @@ import { ApiError, input, object } from "./validation.ts";
 // Numeric IDs originate only in trusted server sessions, never from a guest request.
 export function authenticate(db: DatabaseSync, token: string | number) {
   const row = typeof token === "number"
-    ? db.prepare("SELECT id, role FROM active_tokens WHERE id = ?").get(token)
-    : db.prepare("SELECT id, role FROM active_tokens WHERE token_hash = ?").get(digest(token));
+    ? db.prepare("SELECT id, name, role FROM active_tokens WHERE id = ?").get(token)
+    : db.prepare("SELECT id, name, role FROM active_tokens WHERE token_hash = ?").get(digest(token));
   if (!row) throw new ApiError(401, "UNAUTHORIZED");
-  return { id: Number(row.id), role: String(row.role) };
+  return { id: Number(row.id), name: String(row.name), role: String(row.role) };
 }
 
 export function requireAdmin(db: DatabaseSync, token: string) {

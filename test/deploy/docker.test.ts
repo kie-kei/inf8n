@@ -37,19 +37,26 @@ test("production image: Compose, TLS, isolation and clean restore",async t=>{
   const origin = "https://localhost:"+port;
   const env = {...process.env,COMPOSE_DISABLE_ENV_FILE:"1",COMPOSE_PROJECT_NAME:project,
     COMPOSE_FILE:resolve("compose.yaml"), INF8N_PORT:"0", INF8N_ORIGIN:origin};
-  function compose(...args:string[]) {
+  function composeWithEnv(env:NodeJS.ProcessEnv,...args:string[]) {
     return execFileSync("docker",["compose",...args],{
       env,
       encoding:"utf8",stdio:["ignore","pipe","pipe"],timeout:120_000,
     }).trim();
   }
+  const compose = (...args:string[])=>composeWithEnv(env,...args);
   compose("build");
   t.after(()=>{
     try {execFileSync("docker",["rm","-f",project+"-caddy"],{stdio:"ignore"});} catch {}
     compose("down","-v","--rmi","local");
   });
   const data = "/data/inf8n";
-  const {agentToken,adminToken} = JSON.parse(compose("run","--rm","-T","inf8n","init","--data-dir",data));
+  const initialized = JSON.parse(compose("run","--rm","-T","inf8n","init","--data-dir",data));
+  assert.equal("agentToken" in initialized,false);
+  const {adminToken} = initialized;
+  const {token:agentToken} = JSON.parse(composeWithEnv({...env,INF8N_TOKEN:adminToken},
+    "run","--rm","-T","-e","INF8N_TOKEN","inf8n",
+    "token","create","--name","researcher","--role","agent","--data-dir",data,
+    "--grants",'[{"workspace":"default","access":"rw"}]'));
   assert.ok(agentToken && adminToken && agentToken !== adminToken);
   compose("up","-d","--wait","--wait-timeout","30");
   const host = compose("port","inf8n","8787");
@@ -172,7 +179,7 @@ test("production image: Compose, TLS, isolation and clean restore",async t=>{
   const rules = {rules:[{path:"a.md",scope:"exact",mode:"protected"}]};
   assert.equal((await api("rules?workspace=default",adminToken,"PUT",rules)).status,200);
   const reader = await (await api("tokens",adminToken,"POST",{
-    role:"reader",grants:[{workspace:"default",access:"ro"}],
+    name:"reviewer",role:"reader",grants:[{workspace:"default",access:"ro"}],
   })).json();
   assert.ok(reader.token);
   async function checkData(label:string) {
@@ -182,7 +189,11 @@ test("production image: Compose, TLS, isolation and clean restore",async t=>{
     const file = "files?workspace=default&path=a.md";
     const current = await api(file,reader.token);
     assert.equal(current.headers.get("x-file-version"),"4");
+    assert.equal(current.headers.get("x-file-author"),"admin");
     assert.equal(await current.text(),"# Quartz");
+    const original = await api(file+"&rev=1",reader.token);
+    assert.equal(original.headers.get("x-file-author"),"researcher");
+    assert.equal(await original.text(),"# Quartz");
     assert.equal(await (await api(file+"&rev=3",agentToken)).text(),"# Newer");
     assert.equal((await api(file+"&ifVersion=4",agentToken,"PUT","no")).status,403);
     assert.equal((await api("files?workspace=default&path=other",reader.token,"PUT","no")).status,403);

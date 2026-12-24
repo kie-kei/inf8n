@@ -114,7 +114,7 @@ test("staging and commit enforce workspace grants, protected and append-only pat
   const {start,agent,api} = await sdkServer(t);
   const a = await start(agent), owner = await start();
   await api("workspaces","POST",{ name:"private" });
-  const reader = await (await api("tokens","POST",{role:"reader",grants:[{workspace:"default",access:"ro"}]})).json();
+  const reader = await (await api("tokens","POST",{name:"extra-reader", role:"reader",grants:[{workspace:"default",access:"ro"}]})).json();
   await (await start(reader.token)).run('sdk.write("default","a","bad")',"FORBIDDEN");
   await a.run('sdk.write("private","a","bad")',"NOT_FOUND");
   await a.run('sdk.write("default","../a","bad")',"INVALID_PATH");
@@ -193,7 +193,7 @@ test("cancellation, memory limits and revocation prevent late commits and preser
     sdk.commit("late");
   `;
   await assert.rejects(a.run(script,undefined,AbortSignal.timeout(400)),{name:"TimeoutError"});
-  const token = await (await api("tokens","POST",{role:"admin"})).json();
+  const token = await (await api("tokens","POST",{name:"extra-admin", role:"admin"})).json();
   const b = await start(token.token);
   const pending = b.run('sdk.write("default","a","x");'+script,"UNAUTHORIZED");
   await new Promise(resolve=>setTimeout(resolve,400));

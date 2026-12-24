@@ -2,6 +2,15 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { sdkServer } from "./sdk-harness.ts";
 
+test("whoami returns only the authenticated token name and role", async t => {
+  const {start,agent,admin,api} = await sdkServer(t);
+  const reader = await (await api("tokens","POST",{name:"observer",role:"reader"})).json();
+  for (const [token,name,role] of [[admin,"admin","admin"],[agent,"agent","agent"],[reader.token,"observer","reader"]]) {
+    const session = await start(token);
+    assert.deepEqual(await session.run("return sdk.whoami()"),{name,role});
+  }
+});
+
 test("tree and ls paginate a snapshot plus staging, scoped by directory and depth", async t => {
   const {start,agent,api} = await sdkServer(t);
   await api("workspaces","POST",{ name:"hidden" });
@@ -29,6 +38,31 @@ test("tree and ls paginate a snapshot plus staging, scoped by directory and dept
   await a.run('sdk.tree("hidden")',"NOT_FOUND");
   await a.run('sdk.tree("default","../x")',"INVALID_PATH");
   assert.deepEqual(names(await a.run('sdk.discard();sdk.refresh();return sdk.ls("default","x")')),["x/b","x/c","x/new"]);
+});
+
+test("tree and paged search credit only committed versions, including after discard", async t => {
+  const {start,agent} = await sdkServer(t);
+  await (await start()).run('sdk.write("default","a","apple"); sdk.commit("initial")');
+  const writer = await start(agent);
+  const stage = 'sdk.write("default","a","apple pie"); sdk.write("default","b","apple");';
+  const inspect = `
+    const meta = f => [f.path,f.version,f.author];
+    const hits = [];
+    let offset = 0;
+    do {
+      const page = sdk.search("apple",{limit:1,offset});
+      hits.push(...page.items);
+      offset = page.nextOffset;
+    } while (offset !== null);
+    return [sdk.tree("default").items.map(meta),sdk.ls("default").items.map(meta),
+      hits.map(meta),hits.filter(f => f.author === sdk.whoami().name).map(f => f.path)];
+  `;
+  const staged = [["a",null,null],["b",null,null]];
+  assert.deepEqual(await writer.run(stage+inspect),[staged,staged,staged,[]]);
+  const original = [["a",1,"admin"]];
+  assert.deepEqual(await writer.run("sdk.discard();"+inspect),[original,original,original,[]]);
+  const saved = [["a",2,"agent"],["b",2,"agent"]];
+  assert.deepEqual(await writer.run(stage+'sdk.commit("save");'+inspect),[saved,saved,saved,["a","b"]]);
 });
 
 test("REST FTS persists, scopes paths and grants before ranking and paging, follows rollback", async t => {
@@ -88,6 +122,13 @@ test("search merges old snapshot and staging before ranking, with deletes and MI
     sdk.write("default","binary","alpha");
     sdk.commit("B");
   `);
+  assert.deepEqual(await a.run(`
+    const pair = ({version,author}) => [version,author];
+    const latest = sdk.history().items[0];
+    return [sdk.read("default","a.md"), pair(sdk.tree("default").items[0]),
+      pair(sdk.ls("default").items[0]), pair(sdk.search("alpha").items[0]),
+      latest.author, sdk.history({rev:latest.rev}).author, sdk.readAt("default","a.md",latest.rev)];
+  `),["alpha",[1,"agent"],[1,"agent"],[1,"agent"],"admin","admin","beta"]);
   const view = 'return [sdk.read("default","a.md"),sdk.tree("default").items.map(x=>x.path),sdk.search("alpha").items.map(x=>x.path)]';
   assert.deepEqual(await a.run(view),["alpha",["a.md","binary","gone","stay"],["a.md","gone","stay"]]);
   const paths = 'const find = (q="alpha", opts) => sdk.search(q,opts ?? {}).items.map(x=>x.path);';

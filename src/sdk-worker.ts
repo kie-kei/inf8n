@@ -63,6 +63,10 @@ port.on("message", (text: string) => {
 });
 
 function dispatch(user: ReturnType<typeof authenticate>, method: string, args: unknown[]) {
+  if (method === "whoami") {
+    input(!args.length);
+    return { result: { name: user.name, role: user.role } };
+  }
   if (["outline","readSection","readLines"].includes(method)) {
     return { result: navigate(db,snapshot,user.id,method,args) };
   }

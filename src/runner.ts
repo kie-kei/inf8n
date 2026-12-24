@@ -222,6 +222,7 @@ const bootstrap = vm.unwrapResult(vm.evalCode(`
       publish: (...args) => call("publish", args),
       rollback: (...args) => call("rollback", args),
       readAt: (...args) => call("readAt", args),
+      whoami: (...args) => call("whoami", args),
       history: (...args) => call("history", args),
       outline: (...args) => call("outline", args),
       readLines: (...args) => call("readLines", args),

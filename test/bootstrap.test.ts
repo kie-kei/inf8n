@@ -2,16 +2,23 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { test } from "node:test";
-import { cli, tempDir, run, init, serve } from "./harness.ts";
+import { cli, invokeCli, tempDir, run, init, serve } from "./harness.ts";
 
-test("init issues two distinct credentials only once", (t) => {
+test("init issues only the named admin, even after a second attempt", (t) => {
   const dir = tempDir(t);
-  init(dir);
+  const first = run("init", dir);
+  assert.equal(first.status, 0, first.stderr);
+  const credentials = JSON.parse(first.stdout);
+  assert.deepEqual(Object.keys(credentials).sort(), ["adminToken", "workspace"]);
+  assert.equal(credentials.workspace, "default");
   const again = run("init", dir);
   assert.equal(again.status, 1);
   assert.match(again.stderr, /already initialized/);
   assert.equal(again.stdout, "");
   assert.doesNotMatch(again.stderr, /inf8n_[\w-]{43}/);
+  const list = invokeCli(["token", "list", "--data-dir", dir], { INF8N_TOKEN: credentials.adminToken });
+  assert.equal(list.status, 0, list.stderr);
+  assert.deepEqual(JSON.parse(list.stdout).tokens, [{ id: 1, name: "admin", role: "admin", grants: [] }]);
 });
 
 test("concurrent init has one winner and only its credentials are issued", async (t) => {
@@ -25,15 +32,13 @@ test("concurrent init has one winner and only its credentials are issued", async
   }));
   assert.deepEqual(attempts.map(a => a.status).sort(), [0, 1]);
   assert.equal(attempts.find(a => a.status === 1)?.output, "");
-  const { adminToken, agentToken } = JSON.parse(attempts.find(a => a.status === 0)!.output);
+  const { adminToken } = JSON.parse(attempts.find(a => a.status === 0)!.output);
   const { url } = await serve(t, dir);
-  for (const token of [adminToken, agentToken]) {
-    const response = await fetch(`${url}/api/workspaces`, {
-      headers: { authorization: `Bearer ${token}` },
-    });
-    assert.equal(response.status, 200);
-    await response.body?.cancel();
-  }
+  const response = await fetch(`${url}/api/tokens`, {
+    headers: { authorization: `Bearer ${adminToken}` },
+  });
+  assert.equal(response.status, 200);
+  assert.deepEqual((await response.json()).tokens.map(({ name }: { name: string }) => name), ["admin"]);
 });
 
 test("serve refuses an uninitialized directory", (t) => {

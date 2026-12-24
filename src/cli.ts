@@ -12,7 +12,7 @@ process.umask(0o077);
 function tokenCommand(args: string[]) {
   const { positionals, values } = parseArgs({
     args, allowPositionals: true,
-    options: { "data-dir": { type: "string" }, role: { type: "string" }, grants: { type: "string" } },
+    options: { "data-dir": { type: "string" }, role: { type: "string" }, name: { type: "string" }, grants: { type: "string" } },
   });
   const dir = values["data-dir"];
   const admin = process.env.INF8N_TOKEN;
@@ -20,19 +20,19 @@ function tokenCommand(args: string[]) {
   const [action, id] = positionals;
   const db = openStorage(dir, connection => requireAdmin(connection, admin));
   try {
-    if (action === "create" && positionals.length === 1 && values.role) {
+    if (action === "create" && positionals.length === 1 && values.role && values.name) {
       let grants: unknown;
       try { grants = JSON.parse(values.grants ?? "[]"); }
       catch { throw new Error("--grants must be a JSON array"); }
-      return createToken(db, admin, { role: values.role, grants });
+      return createToken(db, admin, { role: values.role, name: values.name, grants });
     }
-    if (values.grants === undefined && values.role === undefined) {
+    if (values.grants === undefined && values.role === undefined && values.name === undefined) {
       if (action === "list" && positionals.length === 1) return listTokens(db, admin);
       if (action === "revoke" && positionals.length === 2 && id && /^\d+$/.test(id)) {
         return revokeToken(db, admin, Number(id));
       }
     }
-    throw new Error("Usage: inf8n token create --role ROLE [--grants JSON] | list | revoke ID --data-dir DIR");
+    throw new Error("Usage: inf8n token create --name NAME --role ROLE [--grants JSON] | list | revoke ID --data-dir DIR");
   } finally {
     db.close();
   }

@@ -41,11 +41,12 @@ test("a Markdown upload round-trips exact bytes and path version after restart",
   const body = Buffer.from("\uFEFF# Заголовок\r\n");
   const write = await file(path, { method: "PUT", body });
   assert.equal(write.status, 201);
-  assert.deepEqual(await write.json(), { path, version: 1, type: "markdown", size: body.length });
+  assert.deepEqual(await write.json(), { path, author: "agent", version: 1, type: "markdown", size: body.length });
   await restart();
   const read = await file(path);
   assert.equal(read.status, 200);
   assert.equal(read.headers.get("x-file-version"), "1");
+  assert.equal(read.headers.get("x-file-author"), "agent");
   assert.equal(read.headers.get("x-file-type"), "markdown");
   assert.deepEqual(Buffer.from(await read.arrayBuffer()), body);
 });
@@ -63,7 +64,7 @@ test("writes and deletes compare versions atomically, including after delete and
   const winner = await file("a");
   assert.equal(winner.headers.get("x-file-version"), "3");
   assert.equal(await winner.text(), race[0]!.ok ? "two" : "three");
-  assert.deepEqual(await file("a", { method: "DELETE" }, 3).then(r => r.json()), { path: "a", version: 4, deleted: true });
+  assert.deepEqual(await file("a", { method: "DELETE" }, 3).then(r => r.json()), { path: "a", author: "agent", version: 4, deleted: true });
   assert.equal((await file("a")).status, 404);
   assert.equal((await put("stale", 3)).status, 409);
   assert.equal((await put("one")).status, 201);
@@ -99,7 +100,7 @@ test("file type belongs to a version, not its shared bytes or extension", async 
   const binary = await write("a.md", bytes, "application/octet-stream");
   assert.equal((await binary.json()).type, "binary");
   const text = await write("a.md", bytes, "application/json", 1);
-  assert.deepEqual(await text.json(), { path: "a.md", type: "text", size: 4, version: 2 });
+  assert.deepEqual(await text.json(), { path: "a.md", type: "text", size: 4, author: "agent", version: 2 });
   const md = await write("a.md", bytes, "Text/Markdown; charset=UTF-8", 2);
   assert.equal((await md.json()).type, "markdown");
   for (const body of [Buffer.of(0xff), Buffer.of(65, 0), Buffer.of(0xc3)]) {
@@ -121,8 +122,8 @@ test("tree pages are ordered and filtered by directory before pagination", async
   const first = await request(route + "&limit=2").then(r => r.json());
   assert.deepEqual(first, {
     files: [
-      { path: "x/a", type: "text", size: 1, version: 4 },
-      { path: "x/b", type: "text", size: 1, version: 2 },
+      { path: "x/a", type: "text", size: 1, author: "agent", version: 4 },
+      { path: "x/b", type: "text", size: 1, author: "agent", version: 2 },
     ], truncated: true, nextOffset: 2,
   });
   const last = await request(route + "&limit=2&offset=2").then(r => r.json());
@@ -163,7 +164,7 @@ test("CLI push and pull preserve binary data and reject stale edits", async (t) 
   }
   const path = "документы/a.bin";
   const meta = remote("push", "default", source, path);
-  assert.deepEqual(meta, { path, size: 4, type: "binary", version: 1 });
+  assert.deepEqual(meta, { path, size: 4, type: "binary", author: "agent", version: 1 });
   assert.deepEqual(remote("pull", "default", path, dest), meta);
   assert.deepEqual(readFileSync(dest), bytes);
   writeFileSync(source, "# UTF-8");
@@ -178,7 +179,7 @@ test("CLI push and pull preserve binary data and reject stale edits", async (t) 
   const page = await request("/api/tree?workspace=default&limit=1&offset=1");
   assert.deepEqual((await page.json()).files, [next]);
   const retyped = remote("push", "default", source, path, "--if-version", "2", "--mime", "application/octet-stream");
-  assert.deepEqual(retyped, { path, size: 7, type: "binary", version: 4 });
+  assert.deepEqual(retyped, { path, size: 7, type: "binary", author: "agent", version: 4 });
   const downloaded = join(local, "retyped");
   assert.deepEqual(remote("pull", "default", path, downloaded), retyped);
   assert.deepEqual(readFileSync(downloaded), readFileSync(source));

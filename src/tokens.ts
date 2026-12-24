@@ -5,12 +5,13 @@ import { ApiError, input, object } from "./validation.ts";
 
 export function createToken(db: DatabaseSync, admin: string, data: unknown) {
   return adminWrite(db, admin, () => {
-    object(data, ["role", "grants"]);
-    const { role, grants = [] } = data;
+    object(data, ["name", "role", "grants"]);
+    const { name, role, grants = [] } = data;
+    input(typeof name === "string" && /^[a-z0-9_-]{1,64}$/.test(name));
     input(role === "agent" || role === "reader" || role === "admin");
     input(Array.isArray(grants) && (role !== "admin" || grants.length === 0));
 
-    const issued = issueToken(db, role);
+    const issued = issueToken(db, role, name);
     const lookup = db.prepare("SELECT id FROM workspaces WHERE name = ?");
     const insert = db.prepare(`
       INSERT INTO workspace_grants(token_id, workspace_id, access, can_publish)
@@ -50,19 +51,19 @@ export function revokeToken(db: DatabaseSync, admin: string, id: number) {
 export function listTokens(db: DatabaseSync, admin: string) {
   requireAdmin(db, admin);
   const rows = db.prepare(`
-    SELECT t.id, t.role, w.name, g.access, g.can_publish
+    SELECT t.id, t.name, t.role, w.name AS workspace, g.access, g.can_publish
     FROM active_tokens t
     LEFT JOIN workspace_grants g ON g.token_id = t.id
     LEFT JOIN workspaces w ON w.id = g.workspace_id
     ORDER BY t.id, w.name
   `).all();
-  const tokens: { id: number; role: string; grants: { workspace: string; access: string; publish: boolean }[] }[] = [];
+  const tokens: { id: number; name: string; role: string; grants: { workspace: string; access: string; publish: boolean }[] }[] = [];
   for (const row of rows) {
     const id = Number(row.id);
-    if (tokens.at(-1)?.id !== id) tokens.push({ id, role: String(row.role), grants: [] });
-    if (row.name !== null) {
+    if (tokens.at(-1)?.id !== id) tokens.push({ id, name: String(row.name), role: String(row.role), grants: [] });
+    if (row.workspace !== null) {
       tokens.at(-1)!.grants.push({
-        workspace: String(row.name), access: String(row.access), publish: row.can_publish === 1,
+        workspace: String(row.workspace), access: String(row.access), publish: row.can_publish === 1,
       });
     }
   }

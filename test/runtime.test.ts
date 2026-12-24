@@ -134,7 +134,7 @@ test("enforces source, RPC, output and guest allocation budgets without partial 
 
 test("session IDs are token-bound, revoked sessions free capacity, restart expires them", async t => {
   const { dir, server, start, post, run, revoke, admin, agent } = await setup(t, { INF8N_MAX_SESSIONS: "2" });
-  const other = await (await post("tokens", { role: "agent", grants: [] }, admin)).json();
+  const other = await (await post("tokens", { name:"extra-agent", role: "agent", grants: [] }, admin)).json();
   const first = await start();
   const second = await start(other.token);
   for (const token of [other.token, admin]) {
@@ -255,7 +255,7 @@ test("Linux refuses run when dataDir is not private", { skip: process.platform !
 test("revoking a token during a run denies later SDK requests", async t => {
   const { post, revoke, start, admin, run } = await setup(t);
   const grant = { workspace: "default", access: "ro" };
-  const reader = await (await post("tokens", { role: "reader", grants: [grant] }, admin)).json();
+  const reader = await (await post("tokens", { name:"extra-reader", role: "reader", grants: [grant] }, admin)).json();
   const { session_id } = await start(reader.token);
   const pending = run(session_id, `
     const started = Date.now();
