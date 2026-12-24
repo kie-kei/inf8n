@@ -10,6 +10,8 @@
     "inf8n": "src/cli.ts"
   },
   "scripts": {
+    "build": "esbuild src/browser.ts --bundle --minify --outfile=dist/browser.js",
+    "pretest:browser": "npm run build",
     "inf8n": "node src/cli.ts",
     "test": "node --test test/*.test.ts",
     "test:manual": "node --test test/manual/*.test.ts",
@@ -18,8 +20,13 @@
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
+    "@codemirror/commands": "^6.11.2",
+    "@codemirror/search": "^6.7.3",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.44.4",
     "@modelcontextprotocol/sdk": "1.32.3",
     "@types/node": "^24.19.5",
+    "esbuild": "^0.28.2",
     "playwright": "1.66.1",
     "typescript": "^5.9.3"
   },

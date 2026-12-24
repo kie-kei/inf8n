@@ -1,10 +1,16 @@
-export function browser() {
+import { preferences } from "./preferences.ts";
+import { includes, transfer, contentType } from "./transfer.ts";
+import { treeMenu } from "./tree-menu.ts";
+import { download, viewer } from "./viewer.ts";
+import { editor } from "./editor.ts";
+
+function browser() {
   const byId = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
   const gate = byId("gate"), app = byId("app"), alert = byId("alert");
   const password = byId<HTMLInputElement>("token"), spaces = byId<HTMLSelectElement>("workspace");
   const list = byId("list"), more = byId<HTMLButtonElement>("page"), article = byId("article");
   let token = "", workspace = "", role = "";
-  const edit = byId<HTMLButtonElement>("edit"), search = document.querySelector<HTMLInputElement>("#search input")!;
+  const saveButton = byId<HTMLButtonElement>("save"), search = document.querySelector<HTMLInputElement>("#search input")!;
   let query = "";
   let queue = Promise.resolve();
   let view = 0;
@@ -31,7 +37,7 @@ export function browser() {
     });
     if (!response.ok) {
       if (response.status === 401) {
-        if (!app.hidden) location.reload();
+        if (!app.hidden && !source?.dirty) location.reload();
         throw new Error("Проверьте токен доступа");
       }
       const code = (await response.json()).error;
@@ -53,115 +59,180 @@ export function browser() {
     return el;
   }
 
-  const images = new Set<string>();
-  async function image(img: HTMLImageElement, response: Response) {
-    // Serve only recognized raster formats via private, revocable blob URLs.
-    const blob = await response.blob();
-    const bytes = new Uint8Array(await blob.slice(0,12).arrayBuffer());
-    const magic = String.fromCharCode(...bytes);
-    const mime = magic.startsWith("\x89PNG\r\n\x1a\n") ? "image/png" :
-      magic.startsWith("\xff\xd8\xff") ? "image/jpeg" :
-      /^GIF8[79]a/.test(magic) ? "image/gif" :
-      magic.startsWith("RIFF") && magic.endsWith("WEBP") ? "image/webp" : null;
-    if (!mime) return img.replaceWith(img.alt);
-    const url = URL.createObjectURL(blob.slice(0,blob.size,mime));
-    images.add(url);
-    img.src = url;
+  let release: (()=>void) | undefined;
+  let source: ReturnType<typeof editor> | undefined;
+
+  const wrap = preferences(on=>source?.wrap(on));
+  let current = "", version = "", type = "";
+
+  function changed() {
+    const dirty = Boolean(source?.dirty);
+    byId("dirty").hidden = !dirty;
+    saveButton.disabled = !dirty;
+    window.onbeforeunload = dirty ? event => event.preventDefault() : null;
   }
 
-  async function loadImages(path: string) {
-    const base = new URL(path.split("/").map(encodeURIComponent).join("/"),"https://workspace.invalid/");
-    for (const img of article.querySelectorAll<HTMLImageElement>("img[data-local]")) {
-      try {
-        const local = new URL(img.dataset.local!,base);
-        if (local.origin !== base.origin || local.protocol !== "https:") throw new Error();
-        const path = decodeURIComponent(local.pathname.slice(1));
-        await image(img,await request("files",{workspace,path}));
-      } catch { img.replaceWith(img.alt); }
-    }
-  }
-
-  function editing(on: boolean) {
-    list.inert = on;
-    spaces.disabled = on;
-    byId<HTMLButtonElement>("history").disabled = on;
-    window.onbeforeunload = on ? event => event.preventDefault() : null;
-  }
-
-  async function editor(path: string, rev: string, type: string) {
-    const source = await request("files",{workspace,path,rev});
-    const area = document.createElement("textarea");
-    area.setAttribute("aria-label","Текст документа");
-    area.value = await source.text();
-    const save = button("Сохранить",async () => {
-      if (!area.isConnected) return;
-      area.readOnly = true;
-      try {
-        await request("files",{workspace,path,ifVersion:rev},{
-          method:"PUT",body:area.value,headers:{"Content-Type":type === "markdown" ? "text/markdown" : "text/plain"},
-        });
-      } finally { area.readOnly = false; }
-      editing(false);
-      await open(path);
-      await browse();
+  async function save() {
+    if (!source?.dirty || role !== "admin") return;
+    const text = source.snapshot();
+    const result = await json("files",{workspace,path:current,ifVersion:version},{
+      method:"PUT",body:text.toString(),headers:{"Content-Type":contentType(type)},
     });
-    save.className = "primary";
-    view++;
-    article.replaceChildren(area,save,button("Отмена",()=>open(path)));
-    edit.hidden = true;
-    editing(true);
-    area.focus();
+    version = String(result.version);
+    byId("version").textContent = "v" + version;
+    source.confirm(text);
+    await browse();
+  }
+  saveButton.onclick = () => perform(save);
+
+  const leave = byId<HTMLDialogElement>("leave");
+  for (const option of leave.querySelectorAll("button")) option.onclick = () => leave.close(option.value);
+
+  async function navigate(action: () => Promise<void>) {
+    if (source?.dirty) {
+      leave.returnValue = "cancel";
+      leave.showModal();
+      await new Promise(resolve=>leave.addEventListener("close",resolve,{once:true}));
+      if (leave.returnValue === "save") {
+        await save();
+        if (source?.dirty) return;
+      } else if (leave.returnValue !== "discard") return;
+    }
+    // No new input between consent and replacement, even on a slow GET.
+    article.inert = true;
+    try { await action(); }
+    finally { article.inert = false; }
   }
 
   function clearDocument() {
     view++;
-    editing(false);
-    edit.hidden = true;
-    images.forEach(url=>URL.revokeObjectURL(url));
-    images.clear();
+    source?.destroy();
+    source = undefined;
+    article.className = "";
+    current = "";
+    byId("warning").hidden = true;
+    saveButton.hidden = true;
+    byId("tools").hidden = true;
+    changed();
+    release?.();
+    release = undefined;
     article.replaceChildren();
     byId("path").textContent = workspace || "Нет доступных пространств";
     byId("version").textContent = "";
     article.parentElement!.scrollTop = 0;
   }
 
+  function warn(message: string) {
+    const warning = byId("warning");
+    warning.textContent = message;
+    warning.hidden = false;
+  }
+
+  window.addEventListener("focus",()=>{ if (source) perform(refresh); });
+
+  async function refresh() {
+    if (!source) return;
+    let response: Response;
+    try { response = await request("files",{workspace,path:current}); }
+    catch (error) {
+      if (!(error instanceof Error && error.message === "NOT_FOUND")) throw error;
+      if (!source.dirty) {
+        source.lock();
+        saveButton.hidden = true;
+      }
+      warn("Файл удалён. Скопируйте нужный текст.");
+      await browse();
+      return;
+    }
+    if (response.headers.get("x-file-version") === version) {
+      await response.body?.cancel();
+      return;
+    }
+    await display(current,response,true);
+    await browse();
+  }
+
   async function open(path: string) {
-    const response = await request("files",{workspace,path});
+    await display(path,await request("files",{workspace,path}));
+  }
+
+  async function display(path: string, response: Response, refreshing = false) {
+    const nextType = response.headers.get("x-file-type")!;
+    const content = nextType === "binary" ? await response.blob() : await response.text();
+    if (refreshing && source?.dirty) {
+      warn("Файл изменён другим клиентом. Скопируйте свои правки.");
+      return;
+    }
     clearDocument();
     byId("path").textContent = path;
-    const rev = response.headers.get("x-file-version")!;
-    byId("version").textContent = "v" + rev;
-    const type = response.headers.get("x-file-type");
-    if (type === "binary") {
-      const img = document.createElement("img");
-      img.alt = path;
-      article.append(img);
-      await image(img,response);
-    } else if (type === "markdown") {
-      try {
-        article.innerHTML = (await json("preview",{workspace,path,rev})).html;
-        await response.body?.cancel();
-        await loadImages(path);
-      } catch {
-        const raw = document.createElement("pre");
-        raw.textContent = await response.text();
-        article.replaceChildren(raw);
-      }
+    current = path;
+    version = response.headers.get("x-file-version")!;
+    byId("version").textContent = "v" + version;
+    type = nextType;
+    if (content instanceof Blob) {
+      release = await viewer(article,path,content,version);
     } else {
-      const text = document.createElement("pre");
-      text.textContent = await response.text();
-      article.append(text);
-    }
-    if (role === "admin" && type && type !== "binary") {
-      edit.hidden = false;
-      edit.onclick = () => perform(() => editor(path,rev,type));
+      article.className = "source";
+      byId("tools").hidden = false;
+      saveButton.hidden = role !== "admin";
+      source = editor(article,content,role === "admin",()=>perform(save),changed);
+      source.wrap(wrap.checked);
     }
     for (const el of list.querySelectorAll("button")) el.setAttribute("aria-current",String(el.dataset.path === path));
   }
 
+  async function create(path: string, file?: File) {
+    const params: Record<string,string> = {workspace,path};
+    if (file) {
+      let existing: Response | undefined;
+      try { existing = await request("files",params); }
+      catch (error) {
+        if (!(error instanceof Error && error.message === "NOT_FOUND")) throw error;
+      }
+      if (existing) {
+        await existing.body?.cancel();
+        params.ifVersion = existing.headers.get("x-file-version")!;
+        if (!confirm("Заменить " + path + " v" + params.ifVersion + "?")) return;
+      }
+    }
+    // A File body would make fetch inject the browser's MIME type.
+    await json("files",params,{method:"PUT",body:file ? await file.arrayBuffer() : new ArrayBuffer(0)});
+    if (current === path) await open(path);
+    await browse();
+  }
+
+  const decorate = treeMenu(list,{
+    writable: ()=>role==="admin" && !!workspace,
+    create: (path,file)=>perform(async ()=>{
+      const write = ()=>create(path,file);
+      if (path === current) await navigate(write);
+      else await write();
+    }),
+    transfer: (item,destination)=>perform(async ()=>{
+      const affected = includes(item,current);
+      const change = async ()=>{
+        try {
+          if (!await transfer(request,workspace,item,destination)) return;
+          if (affected) {
+            if (destination) await open(destination+current.slice(item.path.length));
+            else clearDocument();
+          }
+        } catch (error) {
+          await browse().catch(()=>{ /* Preserve the paths in the transfer error. */ });
+          throw error;
+        }
+        await browse();
+      };
+      if (affected) await navigate(change);
+      else await change();
+    }),
+    download: path=>perform(async ()=>download(path,await (await request("files",{workspace,path})).blob())),
+  });
+
   function fileButton(path: string, label: string) {
-    const el = button(label,()=>open(path));
+    const el = button(label,()=>navigate(()=>open(path)));
     el.dataset.path = path;
+    el.setAttribute("aria-current",String(current === path));
     return el;
   }
 
@@ -175,7 +246,10 @@ export function browser() {
       let folder = folders.get(prefix);
       if (!folder) {
         const details = document.createElement("details"), summary = document.createElement("summary");
-        summary.textContent = part;
+        const label = document.createElement("span");
+        label.textContent = part;
+        summary.append(label);
+        decorate(summary,{path:prefix.slice(0,-1),folder:true});
         details.open = true;
         folder = document.createElement("div");
         details.append(summary,folder);
@@ -186,7 +260,7 @@ export function browser() {
     }
     const el = fileButton(path,name);
     el.className = "file";
-    parent.append(el);
+    parent.append(decorate(el,{path,folder:false}));
   }
 
   async function browse(offset = 0) {
@@ -207,7 +281,7 @@ export function browser() {
         const text = document.createElement("small");
         text.textContent = snippet;
         el.append(text);
-        list.append(el);
+        list.append(decorate(el,{path,folder:false}));
       }
     } else {
       for (const file of page.files) addFile(file.path);
@@ -219,6 +293,7 @@ export function browser() {
 
   async function switchSpace() {
     workspace = spaces.value;
+    byId("rootMenu").hidden = !workspace || role !== "admin";
     clearDocument();
     article.innerHTML = '<div class="empty"><strong>Библиотека</strong>Выберите документ в списке файлов.</div>';
     await browse();
@@ -307,7 +382,7 @@ export function browser() {
     }
   }
 
-  byId("history").onclick = () => perform(() => revisions());
+  byId("history").onclick = () => perform(() => navigate(()=>revisions()));
   byId("login").onsubmit = event => {
     event.preventDefault();
     perform(async () => {
@@ -336,9 +411,18 @@ export function browser() {
   }
   byId("search").onsubmit = event => { event.preventDefault(); lookup(); };
   search.oninput = () => { if (!search.value) lookup(); };
-  spaces.onchange = () => perform(async () => {
-    if (spaces.disabled) spaces.value = workspace;
-    else await switchSpace();
-  },false);
-  byId("logout").onclick = () => location.reload();
+  spaces.onchange = () => {
+    const next = spaces.value;
+    spaces.value = workspace;
+    perform(()=>navigate(async ()=>{
+      spaces.value = next;
+      await switchSpace();
+    }));
+  };
+  byId("logout").onclick = () => perform(()=>navigate(async ()=>{
+    clearDocument();
+    location.reload();
+  }));
 }
+
+browser();

@@ -105,8 +105,8 @@ test("production image: Compose, TLS, isolation and clean restore",async t=>{
     const page = await browser.newPage({ignoreHTTPSErrors:true});
     page.setDefaultTimeout(5000);
     await login(page,origin,adminToken);
-    await page.getByRole("button",{name:"a.md"}).click();
-    await page.getByRole("heading",{name:"Quartz"}).waitFor();
+    await page.getByRole("button",{name:"a.md",exact:true}).click();
+    await page.getByText("# Quartz",{exact:true}).waitFor();
   } finally {await browser.close();}
   t.diagnostic("HTTPS: health, official MCP tools, CLI and browser, public Markdown");
 
