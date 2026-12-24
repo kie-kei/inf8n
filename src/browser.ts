@@ -127,7 +127,12 @@ function browser() {
     finally { article.inert = false; }
   }
 
-  function clearDocument() {
+  function clearDocument(section: "files" | "history" = "files") {
+    for (const id of ["files", "history"]) {
+      if (id === section) byId(id).setAttribute("aria-current","page");
+      else byId(id).removeAttribute("aria-current");
+    }
+    list.querySelector('[aria-current="true"]')?.setAttribute("aria-current","false");
     view++;
     opened?.source?.destroy();
     opened?.release?.();
@@ -316,13 +321,17 @@ function browser() {
   async function switchSpace() {
     workspace = spaces.value;
     byId("rootMenu").hidden = !workspace || role !== "admin";
-    clearDocument();
-    article.innerHTML = '<div class="empty"><strong>Библиотека</strong>Выберите документ в списке файлов.</div>';
+    showFiles();
     await browse();
   }
 
-  function heading(title: string, note: string) {
+  function showFiles() {
     clearDocument();
+    article.innerHTML = '<div class="empty">Выберите файл в дереве.</div>';
+  }
+
+  function heading(title: string, note: string) {
+    clearDocument("history");
     byId("path").textContent = title;
     const h = document.createElement("h1"), p = document.createElement("p");
     h.textContent = title;
@@ -404,6 +413,10 @@ function browser() {
     }
   }
 
+  byId("files").onclick = () => perform(async () => {
+    if (app.classList.contains("collapsed")) byId("toggle").click();
+    if (byId("history").hasAttribute("aria-current")) showFiles();
+  });
   byId("history").onclick = () => perform(() => navigate(()=>revisions()));
   byId("login").onsubmit = event => {
     event.preventDefault();
