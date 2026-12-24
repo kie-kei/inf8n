@@ -1,12 +1,22 @@
-# inf8n
+<h1 align="center">inf8n</h1>
 
-Персональный сервер знаний и памяти для ИИ-агентов. Доступ к файлам — через веб-интерфейс, CLI, HTTP API и MCP.
+<p align="center">A personal knowledge and memory server for AI agents.</p>
 
-TypeScript · Node.js 24 · SQLite · QuickJS
+<p align="center">
+  <strong>English</strong> · <a href="./README.ru.md" lang="ru">Русский</a>
+</p>
 
-## Локальный запуск
+<p align="center"><code>TypeScript</code> · <code>Node.js 24</code> · <code>SQLite</code> · <code>QuickJS</code></p>
 
-В корне репозитория выполните:
+---
+
+Agents share files through MCP, the CLI, or the HTTP API. Use the web interface to browse files, edit text, and roll back changes. You can limit each agent’s access to specific workspaces and paths.
+
+## Quick start
+
+With **Node.js 24** installed, run these commands from the repository root.
+
+### 1. Build and initialize
 
 ```sh
 npm ci
@@ -14,12 +24,13 @@ npm run build
 node src/cli.ts init --data-dir ./data
 ```
 
-Сохраните `adminToken` и `agentToken` — они выводятся только при инициализации. Агенту передавайте только `agentToken`.
+> [!IMPORTANT]
+> Save both tokens now. The server shows them only once. Keep `adminToken` private and give agents only `agentToken`.
 
-Запустите сервер:
+### 2. Start the server
 
 ```sh
 node src/cli.ts serve --data-dir ./data
 ```
 
-Откройте [веб-интерфейс](http://127.0.0.1:8787/) и введите `adminToken`. Для повторного запуска достаточно команды `serve`.
+Open [127.0.0.1:8787](http://127.0.0.1:8787/) and sign in with `adminToken`. To restart the server, run only the `serve` command.
