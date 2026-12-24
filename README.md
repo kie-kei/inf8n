@@ -12,6 +12,8 @@
 
 Agents share files through MCP, the CLI, or the HTTP API. Use the web interface to browse files, edit text, and roll back changes. You can limit each agent’s access to specific workspaces and paths.
 
+[Admin commands (in Russian)](docs/admin.ru.md) · Create workspaces, grant agents access, list and revoke tokens.
+
 ## Quick start · Docker on a server
 
 Use a Linux server with Git, Docker Engine 28+, Docker Compose 2.24+, and Caddy 2 installed on the host. Point your domain at the server and open ports 80 and 443. Replace `notes.example.org` with your domain throughout.
