@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import type { TestContext } from "node:test";
-import { init, serve, tempDir } from "./harness.ts";
+import { initWithAgent, serve, tempDir } from "./harness.ts";
 
 export async function sdkServer(t: TestContext, env: NodeJS.ProcessEnv = {}) {
   const dir = tempDir(t);
-  const { adminToken: admin, agentToken: agent } = init(dir);
+  const { adminToken: admin, agentToken: agent } = initWithAgent(dir);
   let server = await serve(t, dir, env);
   function api(route: string, method = "GET", data?: unknown, token = admin, signal?: AbortSignal) {
     return fetch(server.url + "/api/" + route, {

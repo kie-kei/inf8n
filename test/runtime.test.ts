@@ -2,11 +2,11 @@ import assert from "node:assert/strict";
 import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { init, invokeCli, serve, tempDir } from "./harness.ts";
+import { initWithAgent, invokeCli, serve, tempDir } from "./harness.ts";
 
 async function setup(t: TestContext, env: NodeJS.ProcessEnv = {}) {
   const dir = tempDir(t);
-  const { adminToken: admin, agentToken: agent } = init(dir);
+  const { adminToken: admin, agentToken: agent } = initWithAgent(dir);
   const server = await serve(t, dir, env);
   function post(route: string, data: unknown, token = agent, signal?: AbortSignal) {
     return fetch(server.url + "/api/" + route, {

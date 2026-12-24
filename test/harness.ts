@@ -26,7 +26,7 @@ function run(command: string, dir: string) {
   return invokeCli([command, "--data-dir", dir]);
 }
 
-function init(dir: string) {
+function initWithAgent(dir: string) {
   const result = run("init", dir);
   assert.equal(result.status, 0, result.stderr);
   const credentials = JSON.parse(result.stdout);
@@ -71,4 +71,4 @@ async function serve(t: TestContext, dir: string, env: NodeJS.ProcessEnv = {}) {
   return { url, stop, crash };
 }
 
-export { cli, tempDir, run, init, serve };
+export { cli, tempDir, run, initWithAgent, serve };

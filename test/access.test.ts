@@ -4,7 +4,7 @@ import { request } from "node:http";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { init, invokeCli, serve, tempDir } from "./harness.ts";
+import { initWithAgent, invokeCli, serve, tempDir } from "./harness.ts";
 
 function checkTokenList(list: { tokens: { id: number; name: string; role: string; grants: unknown[] }[] }, secrets: string[]) {
   for (const secret of secrets) assert.ok(!JSON.stringify(list).includes(secret));
@@ -14,7 +14,7 @@ function checkTokenList(list: { tokens: { id: number; name: string; role: string
 
 async function setup(t: TestContext) {
   const dir = tempDir(t);
-  const { adminToken: admin, agentToken: agent } = init(dir);
+  const { adminToken: admin, agentToken: agent } = initWithAgent(dir);
   let server = await serve(t, dir);
   function api(token: string, route: string, method = "GET", data?: unknown) {
     return fetch(server.url + "/api/" + route, {

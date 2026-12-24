@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { test } from "node:test";
-import { cli, invokeCli, tempDir, run, init, serve } from "./harness.ts";
+import { cli, invokeCli, tempDir, run, initWithAgent, serve } from "./harness.ts";
 
 test("init issues only the named admin, even after a second attempt", (t) => {
   const dir = tempDir(t);
@@ -47,12 +47,12 @@ test("serve refuses an uninitialized directory", (t) => {
   assert.equal(result.status, 1);
   assert.match(result.stderr, /not initialized/);
   assert.equal(result.stdout, "");
-  init(dir);
+  initWithAgent(dir);
 });
 
 test("serve exposes health on an ephemeral loopback port", async (t) => {
   const dir = tempDir(t);
-  init(dir);
+  initWithAgent(dir);
   const { url } = await serve(t, dir);
   const response = await fetch(`${url}/health`);
   assert.equal(response.status, 200);
@@ -61,7 +61,7 @@ test("serve exposes health on an ephemeral loopback port", async (t) => {
 
 test("workspace listing rejects missing, malformed and unknown credentials", async (t) => {
   const dir = tempDir(t);
-  const { agentToken } = init(dir);
+  const { agentToken } = initWithAgent(dir);
   const { url } = await serve(t, dir);
   for (const authorization of ["", `Basic ${agentToken}`, `Bearer ${agentToken}x`, "Bearer invalid"]) {
     const response = await fetch(`${url}/api/workspaces`, {
@@ -75,7 +75,7 @@ test("workspace listing rejects missing, malformed and unknown credentials", asy
 
 test("both credentials retain their original grants after restart and rejected init", async (t) => {
   const dir = tempDir(t);
-  const { adminToken, agentToken } = init(dir);
+  const { adminToken, agentToken } = initWithAgent(dir);
   for (let i = 0; i < 2; i++) {
     const { url, stop } = await serve(t, dir);
     for (const [token, publish] of [[adminToken, true], [agentToken, false]] as const) {

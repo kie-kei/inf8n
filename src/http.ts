@@ -79,7 +79,7 @@ export function createApi(db: DatabaseSync, dataDir: string) {
     const token = /^Bearer +(\S+)$/i.exec(req.headers.authorization ?? "")?.[1];
     if (!token) throw new ApiError(401, "UNAUTHORIZED");
     const user = authenticate(db, token);
-    if (req.method === "GET" && route === "/api/me") return json(res,200,user);
+    if (req.method === "GET" && route === "/api/me") return json(res,200,{id:user.id,role:user.role});
     if (route === "/mcp") {
       const result = await mcp(req, res, async (method, args) => {
         const owner = authenticate(db, token);

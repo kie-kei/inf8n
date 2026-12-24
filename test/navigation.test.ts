@@ -7,7 +7,10 @@ test("whoami returns only the authenticated token name and role", async t => {
   const reader = await (await api("tokens","POST",{name:"observer",role:"reader"})).json();
   for (const [token,name,role] of [[admin,"admin","admin"],[agent,"agent","agent"],[reader.token,"observer","reader"]]) {
     const session = await start(token);
+    const me = await (await api("me","GET",undefined,token)).json();
+    assert.deepEqual(Object.keys(me).sort(),["id","role"]);
     assert.deepEqual(await session.run("return sdk.whoami()"),{name,role});
+    assert.match(await session.run('return sdk.help("whoami")'), /имя и роль/);
   }
 });
 

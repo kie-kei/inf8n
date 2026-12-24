@@ -76,16 +76,17 @@ export function search(db: DatabaseSync, user: ReturnType<typeof authenticate>, 
   const delta = !!snapshot && needsOverlay(db,snapshot);
   if (delta) indexDelta(db, snapshot, scope);
   // Resolve only the ranked page, against the same snapshot used for snippets.
+  const order = "ORDER BY score DESC, workspace, path";
   const source = delta ? "visible_files" : "current_files";
   const rows = db.prepare(`
     WITH hits AS MATERIALIZED (
       ${matches("files_fts",delta)}
       ${delta ? "UNION ALL " + matches("delta_fts",false) : ""}
-      ORDER BY score DESC, workspace, path LIMIT $limit OFFSET $offset
+      ${order} LIMIT $limit OFFSET $offset
     )
     SELECT workspace, path, snippet, score, version, ${versionAuthor}
     FROM hits JOIN ${source} USING (workspace_id, path)
-    ORDER BY score DESC, workspace, path
+    ${order}
   `).iterate({...scope,$match:match,$limit:limit+1,$offset:offset});
   return page(rows,limit,offset);
 }

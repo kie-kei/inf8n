@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
-import { init, serve, tempDir } from "./harness.ts";
+import { initWithAgent, serve, tempDir } from "./harness.ts";
 import { sdkServer } from "./sdk-harness.ts";
 
 async function setup(t: TestContext) {
   const dir = tempDir(t);
-  const { adminToken: admin, agentToken: agent } = init(dir);
+  const { adminToken: admin, agentToken: agent } = initWithAgent(dir);
   let server = await serve(t, dir);
   function api(route: string, token = admin, options: RequestInit = {}) {
     return fetch(server.url + "/api/" + route, {
@@ -155,9 +155,13 @@ test("Code Mode finds my earlier revision across pages and keeps its author afte
   assert.equal((await api("tokens?id=" + author.id, "DELETE")).status, 200);
   assert.equal((await (await api("tokens")).json()).tokens.some((t:{name:string}) => t.name === "agent"),false);
   assert.deepEqual(await viewer.run(`
-    const meta = page => page.items.filter(f => f.path === "y").map(f => [f.version,f.author]);
-    return [meta(sdk.tree("default")), meta(sdk.ls("default")), meta(sdk.search("unchanged"))];
-  `), [[[1,"agent"]],[[1,"agent"]],[[1,"agent"]]]);
+    const meta = page => page.items.map(f => [f.path,f.version,f.author]);
+    return [meta(sdk.tree("default")), meta(sdk.ls("default")),
+      meta(sdk.search("second")), meta(sdk.search("unchanged"))];
+  `), [
+    [["x",2,"admin"],["y",1,"agent"]], [["x",2,"admin"],["y",1,"agent"]],
+    [["x",2,"admin"]], [["y",1,"agent"]],
+  ]);
   const get = (route:string) => api(route, "GET", undefined, reader.token);
   const tree = await (await get("tree?workspace=default")).json();
   const search = await (await get("search?q=unchanged")).json();

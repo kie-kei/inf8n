@@ -5,7 +5,7 @@ import { request } from "node:http";
 import { randomBytes } from "node:crypto";
 import { readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { invokeCli, init, serve, tempDir } from "./harness.ts";
+import { invokeCli, initWithAgent, serve, tempDir } from "./harness.ts";
 
 const size = (dir: string): number => readdirSync(dir, { withFileTypes: true })
   .reduce((n, entry) => {
@@ -15,7 +15,7 @@ const size = (dir: string): number => readdirSync(dir, { withFileTypes: true })
 
 async function setup(t: TestContext) {
   const dir = tempDir(t);
-  const { agentToken } = init(dir);
+  const { agentToken } = initWithAgent(dir);
   let server = await serve(t, dir);
   function request(route: string, options: RequestInit = {}) {
     return fetch(server.url + route, {
