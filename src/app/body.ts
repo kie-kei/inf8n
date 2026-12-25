@@ -1,5 +1,5 @@
 import type { IncomingMessage } from "node:http";
-import { ApiError } from "./shared/validation.ts";
+import { ApiError } from "../shared/validation.ts";
 
 export async function readJson(req: IncomingMessage, max = 64 * 1024): Promise<unknown> {
   try {

@@ -1,8 +1,8 @@
 import { DatabaseSync } from "node:sqlite";
 import { Worker, parentPort, workerData, isMainThread } from "node:worker_threads";
-import { authenticate } from "./modules/access/index.ts";
-import { search } from "./modules/search/index.ts";
-import { ApiError } from "./shared/validation.ts";
+import { authenticate } from "../modules/access/index.ts";
+import { search } from "../modules/search/index.ts";
+import { ApiError } from "../shared/validation.ts";
 
 interface Request {
   tokenId: number;

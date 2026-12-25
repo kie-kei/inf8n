@@ -3,23 +3,23 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { pipeline } from "node:stream/promises";
-import { blobDirectory, stageBlob } from "./infrastructure/cas.ts";
-import { changeFile, readFile, tree, history, revisionDetails, rollback } from "./modules/workspace/index.ts";
+import { blobDirectory, stageBlob } from "../infrastructure/cas.ts";
+import { changeFile, readFile, tree, history, revisionDetails, rollback } from "../modules/workspace/index.ts";
 import {
   authenticate, authorize, createWorkspace, listWorkspaces,
   listRules, replaceRules,
   createToken, listTokens, revokeToken,
-} from "./modules/access/index.ts";
+} from "../modules/access/index.ts";
 import { readJson } from "./body.ts";
 import { showPage } from "./reader.ts";
-import { publication, publications, publish, revokePublication } from "./modules/publications/index.ts";
+import { publication, publications, publish, revokePublication } from "../modules/publications/index.ts";
 import { renderFile } from "./render.ts";
-import { showUI } from "./web/ui.ts";
+import { showUI } from "../web/ui.ts";
 import { mcp } from "./mcp.ts";
-import { sourceLimit } from "./shared/limits.ts";
+import { sourceLimit } from "../shared/limits.ts";
 import { searchService } from "./rest-search.ts";
-import { codeMode } from "./modules/code-mode/index.ts";
-import { ApiError, filePath } from "./shared/validation.ts";
+import { codeMode } from "../modules/code-mode/index.ts";
+import { ApiError, filePath } from "../shared/validation.ts";
 
 // URLSearchParams alone silently replaces malformed UTF-8 with U+FFFD.
 function parseQuery(raw: string) {

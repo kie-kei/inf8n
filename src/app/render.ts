@@ -1,6 +1,6 @@
 import { Worker, parentPort, workerData } from "node:worker_threads";
 import { readFileSync } from "node:fs";
-import { ApiError } from "./shared/validation.ts";
+import { ApiError } from "../shared/validation.ts";
 import { marked, type MarkedToken, type Token, type Tokens } from "marked";
 
 export function escape(text: string) {

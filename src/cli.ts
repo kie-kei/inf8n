@@ -2,8 +2,8 @@
 import { once } from "node:events";
 import { parseArgs } from "node:util";
 import { requireAdmin, createToken, listTokens, revokeToken } from "./modules/access/index.ts";
-import { remote } from "./client.ts";
-import { createApi } from "./http.ts";
+import { remote } from "./app/client.ts";
+import { createApi } from "./app/http.ts";
 import { initialize, openStorage } from "./infrastructure/storage.ts";
 
 process.umask(0o077);
