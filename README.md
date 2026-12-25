@@ -33,24 +33,22 @@ docker compose run --rm -T inf8n init --data-dir /data/inf8n
 > [!IMPORTANT]
 > `init` creates the `default` workspace and only one token, for the administrator named `admin`. Save `adminToken` now. It’s shown only once. Never give it to agents.
 
-To give an agent named `researcher` read and write access to `default`, run this in Bash:
-
-```sh
-read -rs -p 'adminToken: ' INF8N_TOKEN; echo
-INF8N_TOKEN="$INF8N_TOKEN" docker compose run --rm -T -e INF8N_TOKEN inf8n \
-  token create --data-dir /data/inf8n --name researcher --role agent \
-  --grants '[{"workspace":"default","access":"rw"}]'
-unset INF8N_TOKEN
-```
-
-Save the returned `token` and give it only to that agent.
-
 ### 2. Start and verify
 
 ```sh
 docker compose up -d --wait
 curl -fsS http://127.0.0.1:8787/health
 ```
+
+To grant `researcher` read and write access to `default`, enter `adminToken` at the login prompt:
+
+```sh
+docker compose exec inf8n inf8n login
+docker compose exec inf8n inf8n token create researcher --role agent --rw default
+docker compose exec inf8n inf8n logout
+```
+
+Save the issued `token` and give it only to that agent. `login` stores the admin token inside the container until logout or container recreation.
 
 Docker stores your data in the `data` volume. Skip `init` on subsequent starts. Running `docker compose down -v` deletes your data.
 

@@ -33,24 +33,22 @@ docker compose run --rm -T inf8n init --data-dir /data/inf8n
 > [!IMPORTANT]
 > Команда `init` создаёт рабочее пространство `default` и только один токен — администратора с именем `admin`. Сразу сохраните `adminToken`: он показывается только один раз. Не передавайте его агентам.
 
-Чтобы дать агенту `researcher` доступ на чтение и запись в `default`, выполните в Bash:
-
-```sh
-read -rs -p 'adminToken: ' INF8N_TOKEN; echo
-INF8N_TOKEN="$INF8N_TOKEN" docker compose run --rm -T -e INF8N_TOKEN inf8n \
-  token create --data-dir /data/inf8n --name researcher --role agent \
-  --grants '[{"workspace":"default","access":"rw"}]'
-unset INF8N_TOKEN
-```
-
-Сохраните значение поля `token` из ответа и передайте его только этому агенту.
-
 ### 2. Запуск и проверка
 
 ```sh
 docker compose up -d --wait
 curl -fsS http://127.0.0.1:8787/health
 ```
+
+Чтобы дать агенту `researcher` чтение и запись в `default`, введите `adminToken` по запросу `login`:
+
+```sh
+docker compose exec inf8n inf8n login
+docker compose exec inf8n inf8n token create researcher --role agent --rw default
+docker compose exec inf8n inf8n logout
+```
+
+Сохраните выданный `token` и передайте только этому агенту. `login` сохраняет токен администратора в контейнере до `logout` или пересоздания контейнера.
 
 Данные хранятся в томе Docker `data`. При повторном запуске пропустите `init`. Команда `docker compose down -v` удалит данные.
 

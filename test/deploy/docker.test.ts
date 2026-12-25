@@ -53,12 +53,11 @@ test("production image: Compose, TLS, isolation and clean restore",async t=>{
   const initialized = JSON.parse(compose("run","--rm","-T","inf8n","init","--data-dir",data));
   assert.equal("agentToken" in initialized,false);
   const {adminToken} = initialized;
-  const {token:agentToken} = JSON.parse(composeWithEnv({...env,INF8N_TOKEN:adminToken},
-    "run","--rm","-T","-e","INF8N_TOKEN","inf8n",
-    "token","create","--name","researcher","--role","agent","--data-dir",data,
-    "--grants",'[{"workspace":"default","access":"rw"}]'));
-  assert.ok(agentToken && adminToken && agentToken !== adminToken);
   compose("up","-d","--wait","--wait-timeout","30");
+  const {token:agentToken} = JSON.parse(composeWithEnv({...env,INF8N_TOKEN:adminToken},
+    "exec","-T","-e","INF8N_TOKEN","inf8n","inf8n",
+    "token","create","researcher","--role","agent","--rw","default","--json"));
+  assert.ok(agentToken && adminToken && agentToken !== adminToken);
   const host = compose("port","inf8n","8787");
   assert.match(host,/^127\.0\.0\.1:\d+$/);
   assert.equal((await fetch("http://"+host+"/health")).status,200);

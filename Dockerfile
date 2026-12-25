@@ -11,6 +11,7 @@ FROM base
 RUN npm ci --omit=dev --ignore-scripts --no-fund --no-audit && npm cache clean --force
 COPY src/ ./src/
 COPY --from=client /app/dist/browser.js ./dist/browser.js
+RUN chmod 755 /app/src/app/admin.ts && ln -s /app/src/app/admin.ts /usr/local/bin/inf8n
 ENV NODE_ENV=production
 EXPOSE 8787
 ENTRYPOINT ["node","src/cli.ts"]

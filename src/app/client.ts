@@ -22,7 +22,7 @@ async function download(response: Response, destination: string) {
 const str = { type: "string" } as const;
 const auth = { url: str, token: str };
 
-async function request(
+export async function request(
   connection: { url?: string; token?: string },
   route: string,
   params: Record<string, string | undefined>,
