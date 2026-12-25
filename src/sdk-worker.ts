@@ -15,7 +15,7 @@ import { authenticate, authorize, listWorkspaces } from "./access.ts";
 import { navigate } from "./markdown.ts";
 import { help, manual } from "./manual.ts";
 import { options } from "./shared/pages.ts";
-import { rpcLimit } from "./protocol.ts";
+import { rpcLimit } from "./shared/limits.ts";
 import { ApiError, filePath, input, object } from "./shared/validation.ts";
 
 const db = new DatabaseSync(workerData.database, { timeout: 5000 });

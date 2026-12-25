@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { StringDecoder } from "node:string_decoder";
 import { ApiError } from "./shared/validation.ts";
-import { rpcLimit } from "./protocol.ts";
+import { rpcLimit } from "./shared/limits.ts";
 
 export function* fileLines(db: DatabaseSync, source: string | Uint8Array | null): Generator<string,void> {
   if (source === null) return;

@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { parseArgs } from "node:util";
 import { readUtf8 } from "./body.ts";
-import { sourceLimit } from "./protocol.ts";
+import { sourceLimit } from "./shared/limits.ts";
 
 async function download(response: Response, destination: string) {
   if (!response.body) throw new Error("Missing file body");

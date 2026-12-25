@@ -13,7 +13,7 @@ import { publication, publications, publish, revokePublication } from "./publica
 import { renderFile } from "./render.ts";
 import { showUI } from "./ui.ts";
 import { mcp } from "./mcp.ts";
-import { sourceLimit } from "./protocol.ts";
+import { sourceLimit } from "./shared/limits.ts";
 import { searchService } from "./rest-search.ts";
 import { codeMode } from "./sessions.ts";
 import { listRules, replaceRules } from "./rules.ts";

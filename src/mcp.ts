@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { readJson } from "./body.ts";
-import { sourceLimit } from "./protocol.ts";
+import { sourceLimit } from "./shared/limits.ts";
 import { ApiError } from "./shared/validation.ts";
 
 const version = "2025-11-25";

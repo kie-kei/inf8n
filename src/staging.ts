@@ -8,7 +8,7 @@ import { authorize } from "./access.ts";
 import { checkPathConflicts, latestFile, fileType } from "./files.ts";
 import { checkPathPolicy } from "./rules.ts";
 import { ApiError, filePath, input, object } from "./shared/validation.ts";
-import { rpcLimit } from "./protocol.ts";
+import { rpcLimit } from "./shared/limits.ts";
 
 export interface Entry {
   workspace: string;

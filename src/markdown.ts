@@ -1,7 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { authorize } from "./access.ts";
 import { fileLines } from "./lines.ts";
-import { rpcLimit } from "./protocol.ts";
+import { rpcLimit } from "./shared/limits.ts";
 import { visibleFile, type Snapshot } from "./staging.ts";
 import { ApiError, filePath, input } from "./shared/validation.ts";
 

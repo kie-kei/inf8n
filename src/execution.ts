@@ -3,7 +3,8 @@ import { Worker } from "node:worker_threads";
 import { spawn } from "node:child_process";
 import { realpathSync, statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { frame, headerSize, kind, outputLimit, rpcLimit, timeoutMs } from "./protocol.ts";
+import { frame, headerSize, kind, timeoutMs } from "./protocol.ts";
+import { outputLimit, rpcLimit } from "./shared/limits.ts";
 import type { Entry, Snapshot } from "./staging.ts";
 import { ApiError } from "./shared/validation.ts";
 

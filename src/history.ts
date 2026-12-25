@@ -6,7 +6,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { authenticate, authorize } from "./access.ts";
 import { applyRevision, beginRevision, headRevision, requireSnapshot } from "./revisions.ts";
 import { page } from "./shared/pages.ts";
-import { outputLimit, rpcLimit } from "./protocol.ts";
+import { outputLimit, rpcLimit } from "./shared/limits.ts";
 import { transaction } from "./infrastructure/storage.ts";
 import { ApiError, filePath, input, object } from "./shared/validation.ts";
 

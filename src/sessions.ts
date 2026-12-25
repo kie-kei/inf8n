@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { authenticate, workspaceRows } from "./access.ts";
 import { execute } from "./execution.ts";
-import { sourceLimit } from "./protocol.ts";
+import { sourceLimit } from "./shared/limits.ts";
 import { ApiError, input, object } from "./shared/validation.ts";
 import { headRevision } from "./revisions.ts";
 import { key, type Entry, type Snapshot } from "./staging.ts";

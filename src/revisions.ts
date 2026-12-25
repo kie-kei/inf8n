@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import { updateIndex } from "./infrastructure/indexing.ts";
+import { summarizeRevisions } from "./infrastructure/revision-summary.ts";
 import { ApiError } from "./shared/validation.ts";
 
 export function requireSnapshot(db: DatabaseSync, rev: number) {
@@ -20,15 +21,6 @@ export function beginRevision(db: DatabaseSync, tokenId: number, message: string
   `).run(headRevision(db), tokenId, message);
   return Number(result.lastInsertRowid);
 }
-
-// Also used by the migration to backfill revisions made before summaries.
-export const summarizeRevisions = `
-  UPDATE revisions SET summary = (
-    SELECT json_object('created', count(*) FILTER (WHERE kind = 'created'),
-                       'modified', count(*) FILTER (WHERE kind = 'modified'),
-                       'deleted', count(*) FILTER (WHERE kind = 'deleted'))
-    FROM revision_changes WHERE version = revisions.id
-  )`;
 
 // Only replace the paths touched by this revision. Tombstones have no live row.
 export function applyRevision(db: DatabaseSync, rev: number) {
