@@ -1,6 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { Worker, parentPort, workerData, isMainThread } from "node:worker_threads";
-import { authenticate } from "./modules/access/access.ts";
+import { authenticate } from "./modules/access/index.ts";
 import { search } from "./search.ts";
 import { ApiError } from "./shared/validation.ts";
 

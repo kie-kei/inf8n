@@ -4,9 +4,8 @@ import { headRevision } from "./revisions.ts";
 import { isUtf8 } from "node:buffer";
 import { blobsFor } from "./infrastructure/cas.ts";
 import { join } from "node:path";
-import { authorize } from "./modules/access/access.ts";
+import { authorize, checkPathPolicy } from "./modules/access/index.ts";
 import { checkPathConflicts, latestFile, fileType } from "./files.ts";
-import { checkPathPolicy } from "./modules/access/rules.ts";
 import { ApiError, filePath, input, object } from "./shared/validation.ts";
 import { rpcLimit } from "./shared/limits.ts";
 

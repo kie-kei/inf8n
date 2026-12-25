@@ -1,11 +1,10 @@
 #!/usr/bin/env node
 import { once } from "node:events";
 import { parseArgs } from "node:util";
-import { requireAdmin } from "./modules/access/access.ts";
+import { requireAdmin, createToken, listTokens, revokeToken } from "./modules/access/index.ts";
 import { remote } from "./client.ts";
 import { createApi } from "./http.ts";
 import { initialize, openStorage } from "./infrastructure/storage.ts";
-import { createToken, listTokens, revokeToken } from "./modules/access/tokens.ts";
 
 process.umask(0o077);
 

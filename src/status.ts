@@ -1,5 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
-import { authorize } from "./modules/access/access.ts";
+import { authorize } from "./modules/access/index.ts";
 import { latestFile } from "./files.ts";
 import { options, page } from "./shared/pages.ts";
 import { key, type Snapshot } from "./staging.ts";

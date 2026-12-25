@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { blobsFor } from "./infrastructure/cas.ts";
 import { readFile } from "./files.ts";
 import type { DatabaseSync } from "node:sqlite";
-import { authenticate, authorize } from "./modules/access/access.ts";
+import { authenticate, authorize } from "./modules/access/index.ts";
 import { applyRevision, beginRevision, headRevision, requireSnapshot } from "./revisions.ts";
 import { page } from "./shared/pages.ts";
 import { outputLimit, rpcLimit } from "./shared/limits.ts";

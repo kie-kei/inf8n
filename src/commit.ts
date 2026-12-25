@@ -1,7 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import { blobsFor, storeBytes, syncDirectory } from "./infrastructure/cas.ts";
-import { authorize } from "./modules/access/access.ts";
-import { checkPathPolicy } from "./modules/access/rules.ts";
+import { authorize, checkPathPolicy } from "./modules/access/index.ts";
 import { checkPathConflicts, latestFile } from "./files.ts";
 import { changes } from "./status.ts";
 import { page } from "./shared/pages.ts";
