@@ -10,7 +10,7 @@
     "inf8n": "src/cli.ts"
   },
   "scripts": {
-    "build": "esbuild src/browser.ts --bundle --minify --outfile=dist/browser.js",
+    "build": "esbuild src/web/browser.ts --bundle --minify --outfile=dist/browser.js",
     "pretest:browser": "npm run build",
     "inf8n": "node src/cli.ts",
     "test": "node --test test/*.test.ts",

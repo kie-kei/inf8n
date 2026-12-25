@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 // Only the UI needs the client build; CLI and API consumers do not.
 let bundle: string | undefined;
 export function showUI(res: ServerResponse) {
-  bundle ??= readFileSync(new URL("../dist/browser.js",import.meta.url),"utf8");
+  bundle ??= readFileSync(new URL("../../dist/browser.js",import.meta.url),"utf8");
   const nonce = randomBytes(18).toString("base64");
   res.writeHead(200, {
     "Content-Type":"text/html; charset=utf-8",

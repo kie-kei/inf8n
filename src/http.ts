@@ -11,7 +11,7 @@ import { readJson } from "./body.ts";
 import { showPage } from "./reader.ts";
 import { publication, publications, publish, revokePublication } from "./publications.ts";
 import { renderFile } from "./render.ts";
-import { showUI } from "./ui.ts";
+import { showUI } from "./web/ui.ts";
 import { mcp } from "./mcp.ts";
 import { sourceLimit } from "./shared/limits.ts";
 import { searchService } from "./rest-search.ts";
