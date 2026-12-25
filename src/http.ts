@@ -18,7 +18,7 @@ import { showUI } from "./web/ui.ts";
 import { mcp } from "./mcp.ts";
 import { sourceLimit } from "./shared/limits.ts";
 import { searchService } from "./rest-search.ts";
-import { codeMode } from "./modules/code-mode/sessions.ts";
+import { codeMode } from "./modules/code-mode/index.ts";
 import { ApiError, filePath } from "./shared/validation.ts";
 
 // URLSearchParams alone silently replaces malformed UTF-8 with U+FFFD.
