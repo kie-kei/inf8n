@@ -2,9 +2,7 @@ import { randomBytes } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { page } from "./shared/pages.ts";
 import { authorize, adminWrite } from "./modules/access/index.ts";
-import { readFile } from "./modules/workspace/files.ts";
-import { isRevision } from "./modules/workspace/history.ts";
-import { key, type Snapshot } from "./modules/workspace/staging.ts";
+import { readFile, isRevision, key, type Snapshot } from "./modules/workspace/index.ts";
 import { transaction } from "./infrastructure/storage.ts";
 import { ApiError, filePath, input, object } from "./shared/validation.ts";
 

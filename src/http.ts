@@ -4,13 +4,12 @@ import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { pipeline } from "node:stream/promises";
 import { blobDirectory, stageBlob } from "./infrastructure/cas.ts";
-import { changeFile, readFile, tree } from "./modules/workspace/files.ts";
+import { changeFile, readFile, tree, history, revisionDetails, rollback } from "./modules/workspace/index.ts";
 import {
   authenticate, authorize, createWorkspace, listWorkspaces,
   listRules, replaceRules,
   createToken, listTokens, revokeToken,
 } from "./modules/access/index.ts";
-import { history, revisionDetails, rollback } from "./modules/workspace/history.ts";
 import { readJson } from "./body.ts";
 import { showPage } from "./reader.ts";
 import { publication, publications, publish, revokePublication } from "./publications.ts";

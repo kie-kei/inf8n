@@ -2,17 +2,14 @@
 // One connection per active run, opened lazily.
 import { DatabaseSync } from "node:sqlite";
 import { parentPort, workerData } from "node:worker_threads";
-import { history, isRevision, readAt, revisionDetails, rollback } from "./modules/workspace/history.ts";
-import { headRevision } from "./modules/workspace/revisions.ts";
-import { diff, status } from "./modules/workspace/status.ts";
+import {
+  history, isRevision, readAt, revisionDetails, rollback, headRevision,
+  diff, status, commit, editFile, needsOverlay, resetOverlay, tree, navigate,
+} from "./modules/workspace/index.ts";
 import { publish } from "./publications.ts";
-import { commit } from "./modules/workspace/commit.ts";
-import { editFile, needsOverlay, resetOverlay } from "./modules/workspace/staging.ts";
 import { readView } from "./infrastructure/storage.ts";
 import { search } from "./search.ts";
-import { tree } from "./modules/workspace/files.ts";
 import { authenticate, authorize, listWorkspaces } from "./modules/access/index.ts";
-import { navigate } from "./modules/workspace/markdown.ts";
 import { help, manual } from "./manual.ts";
 import { options } from "./shared/pages.ts";
 import { rpcLimit } from "./shared/limits.ts";

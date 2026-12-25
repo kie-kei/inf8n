@@ -2,9 +2,8 @@ import type { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { blobsFor } from "./infrastructure/cas.ts";
-import { visibleFile, needsOverlay, type Snapshot } from "./modules/workspace/staging.ts";
+import { visibleFile, needsOverlay, type Snapshot, versionAuthor } from "./modules/workspace/index.ts";
 import { authorize, type authenticate } from "./modules/access/index.ts";
-import { versionAuthor } from "./modules/workspace/files.ts";
 import { options, page } from "./shared/pages.ts";
 import { filePath, input } from "./shared/validation.ts";
 
