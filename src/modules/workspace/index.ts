@@ -1,0 +1,10 @@
+export { changeFile, readFile, tree, versionAuthor } from "./files.ts";
+export { history, isRevision, readAt, revisionDetails, rollback } from "./history.ts";
+export { headRevision } from "./revisions.ts";
+export {
+  editFile, key, needsOverlay, resetOverlay, visibleFile,
+  type Entry, type Snapshot,
+} from "./staging.ts";
+export { diff, status } from "./status.ts";
+export { commit } from "./commit.ts";
+export { navigate } from "./markdown.ts";
