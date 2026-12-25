@@ -5,7 +5,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { pipeline } from "node:stream/promises";
 import { blobDirectory, stageBlob } from "./infrastructure/cas.ts";
 import { changeFile, readFile, tree } from "./files.ts";
-import { authenticate, authorize, createWorkspace, listWorkspaces } from "./access.ts";
+import { authenticate, authorize, createWorkspace, listWorkspaces } from "./modules/access/access.ts";
 import { history, revisionDetails, rollback } from "./history.ts";
 import { readJson } from "./body.ts";
 import { showPage } from "./reader.ts";
@@ -16,8 +16,8 @@ import { mcp } from "./mcp.ts";
 import { sourceLimit } from "./shared/limits.ts";
 import { searchService } from "./rest-search.ts";
 import { codeMode } from "./sessions.ts";
-import { listRules, replaceRules } from "./rules.ts";
-import { createToken, listTokens, revokeToken } from "./tokens.ts";
+import { listRules, replaceRules } from "./modules/access/rules.ts";
+import { createToken, listTokens, revokeToken } from "./modules/access/tokens.ts";
 import { ApiError, filePath } from "./shared/validation.ts";
 
 // URLSearchParams alone silently replaces malformed UTF-8 with U+FFFD.

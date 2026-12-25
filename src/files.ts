@@ -1,7 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { stageBlob } from "./infrastructure/cas.ts";
-import { authorize } from "./access.ts";
-import { checkPathPolicy } from "./rules.ts";
+import { authorize } from "./modules/access/access.ts";
+import { checkPathPolicy } from "./modules/access/rules.ts";
 import { applyRevision, beginRevision, requireSnapshot } from "./revisions.ts";
 import { page } from "./shared/pages.ts";
 import { transaction } from "./infrastructure/storage.ts";

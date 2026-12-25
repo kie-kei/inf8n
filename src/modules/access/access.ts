@@ -1,7 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
-import { page } from "./shared/pages.ts";
-import { digest, transaction } from "./infrastructure/storage.ts";
-import { ApiError, input, object } from "./shared/validation.ts";
+import { page } from "../../shared/pages.ts";
+import { digest, transaction } from "../../infrastructure/storage.ts";
+import { ApiError, input, object } from "../../shared/validation.ts";
 
 // Numeric IDs originate only in trusted server sessions, never from a guest request.
 export function authenticate(db: DatabaseSync, token: string | number) {

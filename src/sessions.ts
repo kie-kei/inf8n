@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import { authenticate, workspaceRows } from "./access.ts";
+import { authenticate, workspaceRows } from "./modules/access/access.ts";
 import { execute } from "./execution.ts";
 import { sourceLimit } from "./shared/limits.ts";
 import { ApiError, input, object } from "./shared/validation.ts";

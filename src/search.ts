@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { blobsFor } from "./infrastructure/cas.ts";
 import { visibleFile, needsOverlay, type Snapshot } from "./staging.ts";
-import { authorize, type authenticate } from "./access.ts";
+import { authorize, type authenticate } from "./modules/access/access.ts";
 import { versionAuthor } from "./files.ts";
 import { options, page } from "./shared/pages.ts";
 import { filePath, input } from "./shared/validation.ts";

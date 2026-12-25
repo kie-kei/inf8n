@@ -11,7 +11,7 @@ import { editFile, needsOverlay, resetOverlay } from "./staging.ts";
 import { readView } from "./infrastructure/storage.ts";
 import { search } from "./search.ts";
 import { tree } from "./files.ts";
-import { authenticate, authorize, listWorkspaces } from "./access.ts";
+import { authenticate, authorize, listWorkspaces } from "./modules/access/access.ts";
 import { navigate } from "./markdown.ts";
 import { help, manual } from "./manual.ts";
 import { options } from "./shared/pages.ts";

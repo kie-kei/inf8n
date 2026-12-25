@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { page } from "./shared/pages.ts";
-import { authorize, adminWrite } from "./access.ts";
+import { authorize, adminWrite } from "./modules/access/access.ts";
 import { readFile } from "./files.ts";
 import { isRevision } from "./history.ts";
 import { key, type Snapshot } from "./staging.ts";
