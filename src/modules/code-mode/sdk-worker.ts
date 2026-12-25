@@ -5,15 +5,15 @@ import { parentPort, workerData } from "node:worker_threads";
 import {
   history, isRevision, readAt, revisionDetails, rollback, headRevision,
   diff, status, commit, editFile, needsOverlay, resetOverlay, tree, navigate,
-} from "./modules/workspace/index.ts";
-import { publish } from "./modules/publications/index.ts";
-import { readView } from "./infrastructure/storage.ts";
-import { search } from "./modules/search/index.ts";
-import { authenticate, authorize, listWorkspaces } from "./modules/access/index.ts";
+} from "../workspace/index.ts";
+import { publish } from "../publications/index.ts";
+import { readView } from "../../infrastructure/storage.ts";
+import { search } from "../search/index.ts";
+import { authenticate, authorize, listWorkspaces } from "../access/index.ts";
 import { help, manual } from "./manual.ts";
-import { options } from "./shared/pages.ts";
-import { rpcLimit } from "./shared/limits.ts";
-import { ApiError, filePath, input, object } from "./shared/validation.ts";
+import { options } from "../../shared/pages.ts";
+import { rpcLimit } from "../../shared/limits.ts";
+import { ApiError, filePath, input, object } from "../../shared/validation.ts";
 
 const db = new DatabaseSync(workerData.database, { timeout: 5000 });
 db.exec("PRAGMA synchronous = FULL; PRAGMA temp_store = MEMORY");

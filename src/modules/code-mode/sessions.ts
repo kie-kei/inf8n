@@ -1,11 +1,11 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import { authenticate, workspaceRows } from "./modules/access/index.ts";
+import { authenticate, workspaceRows } from "../access/index.ts";
 import { execute } from "./execution.ts";
-import { sourceLimit } from "./shared/limits.ts";
-import { ApiError, input, object } from "./shared/validation.ts";
-import { headRevision, key, type Entry, type Snapshot } from "./modules/workspace/index.ts";
-import { readView } from "./infrastructure/storage.ts";
+import { sourceLimit } from "../../shared/limits.ts";
+import { ApiError, input, object } from "../../shared/validation.ts";
+import { headRevision, key, type Entry, type Snapshot } from "../workspace/index.ts";
+import { readView } from "../../infrastructure/storage.ts";
 import { manual } from "./manual.ts";
 
 type Viewer = ReturnType<typeof authenticate>;

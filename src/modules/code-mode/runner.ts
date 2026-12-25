@@ -3,7 +3,7 @@ import { opendirSync, readFileSync, readSync, writeSync } from "node:fs";
 import quickjs from "@jitl/quickjs-wasmfile-release-sync";
 import { newQuickJSWASMModuleFromVariant, newVariant, type QuickJSHandle } from "quickjs-emscripten-core";
 import { frame, headerSize, kind } from "./protocol.ts";
-import { outputLimit, rpcLimit, sourceLimit } from "./shared/limits.ts";
+import { outputLimit, rpcLimit, sourceLimit } from "../../shared/limits.ts";
 
 function checkIsolation() {
   // macOS adds this locale hint even with an empty spawn environment.
