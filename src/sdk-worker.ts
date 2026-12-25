@@ -6,7 +6,7 @@ import {
   history, isRevision, readAt, revisionDetails, rollback, headRevision,
   diff, status, commit, editFile, needsOverlay, resetOverlay, tree, navigate,
 } from "./modules/workspace/index.ts";
-import { publish } from "./modules/publications/publications.ts";
+import { publish } from "./modules/publications/index.ts";
 import { readView } from "./infrastructure/storage.ts";
 import { search } from "./search.ts";
 import { authenticate, authorize, listWorkspaces } from "./modules/access/index.ts";

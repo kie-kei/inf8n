@@ -12,7 +12,7 @@ import {
 } from "./modules/access/index.ts";
 import { readJson } from "./body.ts";
 import { showPage } from "./reader.ts";
-import { publication, publications, publish, revokePublication } from "./modules/publications/publications.ts";
+import { publication, publications, publish, revokePublication } from "./modules/publications/index.ts";
 import { renderFile } from "./render.ts";
 import { showUI } from "./web/ui.ts";
 import { mcp } from "./mcp.ts";
