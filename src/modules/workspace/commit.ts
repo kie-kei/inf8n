@@ -1,13 +1,13 @@
 import type { DatabaseSync } from "node:sqlite";
-import { blobsFor, storeBytes, syncDirectory } from "./infrastructure/cas.ts";
-import { authorize, checkPathPolicy } from "./modules/access/index.ts";
+import { blobsFor, storeBytes, syncDirectory } from "../../infrastructure/cas.ts";
+import { authorize, checkPathPolicy } from "../access/index.ts";
 import { checkPathConflicts, latestFile } from "./files.ts";
 import { changes } from "./status.ts";
-import { page } from "./shared/pages.ts";
-import { transaction } from "./infrastructure/storage.ts";
+import { page } from "../../shared/pages.ts";
+import { transaction } from "../../infrastructure/storage.ts";
 import { applyRevision, beginRevision } from "./revisions.ts";
 import type { Snapshot } from "./staging.ts";
-import { ApiError, input } from "./shared/validation.ts";
+import { ApiError, input } from "../../shared/validation.ts";
 
 export function commit(db: DatabaseSync, snapshot: Snapshot, tokenId: number, message: unknown,
                        beforeCommit: () => void) {

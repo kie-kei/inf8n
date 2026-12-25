@@ -1,7 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
-import { updateIndex } from "./infrastructure/indexing.ts";
-import { summarizeRevisions } from "./infrastructure/revision-summary.ts";
-import { ApiError } from "./shared/validation.ts";
+import { updateIndex } from "../../infrastructure/indexing.ts";
+import { summarizeRevisions } from "../../infrastructure/revision-summary.ts";
+import { ApiError } from "../../shared/validation.ts";
 
 export function requireSnapshot(db: DatabaseSync, rev: number) {
   // Revision zero is the implicit empty snapshot, not an entry in history.

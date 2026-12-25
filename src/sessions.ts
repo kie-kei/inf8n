@@ -4,8 +4,8 @@ import { authenticate, workspaceRows } from "./modules/access/index.ts";
 import { execute } from "./execution.ts";
 import { sourceLimit } from "./shared/limits.ts";
 import { ApiError, input, object } from "./shared/validation.ts";
-import { headRevision } from "./revisions.ts";
-import { key, type Entry, type Snapshot } from "./staging.ts";
+import { headRevision } from "./modules/workspace/revisions.ts";
+import { key, type Entry, type Snapshot } from "./modules/workspace/staging.ts";
 import { readView } from "./infrastructure/storage.ts";
 import { manual } from "./manual.ts";
 

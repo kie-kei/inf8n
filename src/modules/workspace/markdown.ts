@@ -1,9 +1,9 @@
 import type { DatabaseSync } from "node:sqlite";
-import { authorize } from "./modules/access/index.ts";
+import { authorize } from "../access/index.ts";
 import { fileLines } from "./lines.ts";
-import { rpcLimit } from "./shared/limits.ts";
+import { rpcLimit } from "../../shared/limits.ts";
 import { visibleFile, type Snapshot } from "./staging.ts";
-import { ApiError, filePath, input } from "./shared/validation.ts";
+import { ApiError, filePath, input } from "../../shared/validation.ts";
 
 interface Heading {
   id: number;
