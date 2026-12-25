@@ -1,14 +1,14 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { blobsFor } from "./cas.ts";
+import { blobsFor } from "./infrastructure/cas.ts";
 import { readFile } from "./files.ts";
 import type { DatabaseSync } from "node:sqlite";
 import { authenticate, authorize } from "./access.ts";
 import { applyRevision, beginRevision, headRevision, requireSnapshot } from "./revisions.ts";
-import { page } from "./pages.ts";
+import { page } from "./shared/pages.ts";
 import { outputLimit, rpcLimit } from "./protocol.ts";
-import { transaction } from "./storage.ts";
-import { ApiError, filePath, input, object } from "./validation.ts";
+import { transaction } from "./infrastructure/storage.ts";
+import { ApiError, filePath, input, object } from "./shared/validation.ts";
 
 type Viewer = ReturnType<typeof authenticate>;
 

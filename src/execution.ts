@@ -5,7 +5,7 @@ import { realpathSync, statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { frame, headerSize, kind, outputLimit, rpcLimit, timeoutMs } from "./protocol.ts";
 import type { Entry, Snapshot } from "./staging.ts";
-import { ApiError } from "./validation.ts";
+import { ApiError } from "./shared/validation.ts";
 
 const runner = fileURLToPath(new URL("./runner.ts", import.meta.url));
 

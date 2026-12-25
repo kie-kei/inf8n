@@ -1,6 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import { adminWrite, authorize, requireAdmin } from "./access.ts";
-import { ApiError, filePath, input, object } from "./validation.ts";
+import { ApiError, filePath, input, object } from "./shared/validation.ts";
 
 export function listRules(db: DatabaseSync, token: string, workspace: string) {
   requireAdmin(db, token);

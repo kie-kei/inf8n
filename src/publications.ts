@@ -1,12 +1,12 @@
 import { randomBytes } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import { page } from "./pages.ts";
+import { page } from "./shared/pages.ts";
 import { authorize, adminWrite } from "./access.ts";
 import { readFile } from "./files.ts";
 import { isRevision } from "./history.ts";
 import { key, type Snapshot } from "./staging.ts";
-import { transaction } from "./storage.ts";
-import { ApiError, filePath, input, object } from "./validation.ts";
+import { transaction } from "./infrastructure/storage.ts";
+import { ApiError, filePath, input, object } from "./shared/validation.ts";
 
 export function publish(db: DatabaseSync, token: string | number, data: unknown,
                         session?: {snapshot: Snapshot, beforeCommit: () => void}) {

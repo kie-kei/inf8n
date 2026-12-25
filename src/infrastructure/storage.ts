@@ -3,8 +3,8 @@ import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { createIndex } from "./indexing.ts";
-import { summarizeRevisions } from "./revisions.ts";
-import { ApiError } from "./validation.ts";
+import { summarizeRevisions } from "../revisions.ts";
+import { ApiError } from "../shared/validation.ts";
 
 const databaseName = "inf8n.sqlite";
 

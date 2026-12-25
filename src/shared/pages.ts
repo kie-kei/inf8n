@@ -1,5 +1,5 @@
 import { input, object, ApiError } from "./validation.ts";
-import { outputLimit } from "./protocol.ts";
+import { outputLimit } from "../protocol.ts";
 
 export function options(data: unknown = {}, keys: string[] = []) {
   object(data, ["limit","offset",...keys]);

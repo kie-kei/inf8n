@@ -4,7 +4,7 @@ import { parseArgs } from "node:util";
 import { requireAdmin } from "./access.ts";
 import { remote } from "./client.ts";
 import { createApi } from "./http.ts";
-import { initialize, openStorage } from "./storage.ts";
+import { initialize, openStorage } from "./infrastructure/storage.ts";
 import { createToken, listTokens, revokeToken } from "./tokens.ts";
 
 process.umask(0o077);

@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { readJson } from "./body.ts";
 import { sourceLimit } from "./protocol.ts";
-import { ApiError } from "./validation.ts";
+import { ApiError } from "./shared/validation.ts";
 
 const version = "2025-11-25";
 function record(value: unknown): value is Record<string, unknown> {

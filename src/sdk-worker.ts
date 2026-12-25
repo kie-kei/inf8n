@@ -8,15 +8,15 @@ import { diff, status } from "./status.ts";
 import { publish } from "./publications.ts";
 import { commit } from "./commit.ts";
 import { editFile, needsOverlay, resetOverlay } from "./staging.ts";
-import { readView } from "./storage.ts";
+import { readView } from "./infrastructure/storage.ts";
 import { search } from "./search.ts";
 import { tree } from "./files.ts";
 import { authenticate, authorize, listWorkspaces } from "./access.ts";
 import { navigate } from "./markdown.ts";
 import { help, manual } from "./manual.ts";
-import { options } from "./pages.ts";
+import { options } from "./shared/pages.ts";
 import { rpcLimit } from "./protocol.ts";
-import { ApiError, filePath, input, object } from "./validation.ts";
+import { ApiError, filePath, input, object } from "./shared/validation.ts";
 
 const db = new DatabaseSync(workerData.database, { timeout: 5000 });
 db.exec("PRAGMA synchronous = FULL; PRAGMA temp_store = MEMORY");

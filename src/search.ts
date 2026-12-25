@@ -1,12 +1,12 @@
 import type { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { blobsFor } from "./cas.ts";
+import { blobsFor } from "./infrastructure/cas.ts";
 import { visibleFile, needsOverlay, type Snapshot } from "./staging.ts";
 import { authorize, type authenticate } from "./access.ts";
 import { versionAuthor } from "./files.ts";
-import { options, page } from "./pages.ts";
-import { filePath, input } from "./validation.ts";
+import { options, page } from "./shared/pages.ts";
+import { filePath, input } from "./shared/validation.ts";
 
 // Literal words (AND) plus an optional trailing star per token. No raw FTS syntax.
 function expression(value: unknown) {

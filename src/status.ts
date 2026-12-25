@@ -1,10 +1,10 @@
 import type { DatabaseSync } from "node:sqlite";
 import { authorize } from "./access.ts";
 import { latestFile } from "./files.ts";
-import { options, page } from "./pages.ts";
+import { options, page } from "./shared/pages.ts";
 import { key, type Snapshot } from "./staging.ts";
 import { fileLines } from "./lines.ts";
-import { ApiError, filePath, input } from "./validation.ts";
+import { ApiError, filePath, input } from "./shared/validation.ts";
 
 function compare(a: string, b: string) {
   return Buffer.compare(Buffer.from(a), Buffer.from(b));

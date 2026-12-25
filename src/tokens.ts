@@ -1,7 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { adminWrite, requireAdmin } from "./access.ts";
-import { issueToken } from "./storage.ts";
-import { ApiError, input, object } from "./validation.ts";
+import { issueToken } from "./infrastructure/storage.ts";
+import { ApiError, input, object } from "./shared/validation.ts";
 
 export function createToken(db: DatabaseSync, admin: string, data: unknown) {
   return adminWrite(db, admin, () => {

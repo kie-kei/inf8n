@@ -3,7 +3,7 @@ import { authorize } from "./access.ts";
 import { fileLines } from "./lines.ts";
 import { rpcLimit } from "./protocol.ts";
 import { visibleFile, type Snapshot } from "./staging.ts";
-import { ApiError, filePath, input } from "./validation.ts";
+import { ApiError, filePath, input } from "./shared/validation.ts";
 
 interface Heading {
   id: number;

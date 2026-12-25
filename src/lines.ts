@@ -1,9 +1,9 @@
 import { closeSync, openSync, readSync } from "node:fs";
-import { blobsFor } from "./cas.ts";
+import { blobsFor } from "./infrastructure/cas.ts";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { StringDecoder } from "node:string_decoder";
-import { ApiError } from "./validation.ts";
+import { ApiError } from "./shared/validation.ts";
 import { rpcLimit } from "./protocol.ts";
 
 export function* fileLines(db: DatabaseSync, source: string | Uint8Array | null): Generator<string,void> {

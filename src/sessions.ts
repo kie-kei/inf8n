@@ -3,10 +3,10 @@ import type { DatabaseSync } from "node:sqlite";
 import { authenticate, workspaceRows } from "./access.ts";
 import { execute } from "./execution.ts";
 import { sourceLimit } from "./protocol.ts";
-import { ApiError, input, object } from "./validation.ts";
+import { ApiError, input, object } from "./shared/validation.ts";
 import { headRevision } from "./revisions.ts";
 import { key, type Entry, type Snapshot } from "./staging.ts";
-import { readView } from "./storage.ts";
+import { readView } from "./infrastructure/storage.ts";
 import { manual } from "./manual.ts";
 
 type Viewer = ReturnType<typeof authenticate>;

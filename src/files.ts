@@ -1,11 +1,11 @@
 import type { DatabaseSync } from "node:sqlite";
-import type { stageBlob } from "./cas.ts";
+import type { stageBlob } from "./infrastructure/cas.ts";
 import { authorize } from "./access.ts";
 import { checkPathPolicy } from "./rules.ts";
 import { applyRevision, beginRevision, requireSnapshot } from "./revisions.ts";
-import { page } from "./pages.ts";
-import { transaction } from "./storage.ts";
-import { ApiError } from "./validation.ts";
+import { page } from "./shared/pages.ts";
+import { transaction } from "./infrastructure/storage.ts";
+import { ApiError } from "./shared/validation.ts";
 
 // With BINARY collation, '0' immediately follows '/': only descendants match.
 function descendantBounds(path: string) {
