@@ -2,6 +2,12 @@
 
 Personal OS knowledge and memory server (`TypeScript` + `Node 24` + `SQLite` + `QuickJS/WASM` Code Mode).
 
+## Architecture
+
+Follow [ADR 0001](docs/adr/0001-modular-monolith.md) and the [dependency map](docs/modular-monolith.md).
+Import other modules only through their named exports in `src/modules/<name>/index.ts`, including types. Keep worker entry points out of re-exports. Avoid cycles between groups.
+Run `node --test test/architecture.test.ts` for the fast check (also part of `npm test`). Update the map and its test together when changing permitted dependencies.
+
 ## Agent skills
 
 ### Issue tracker
