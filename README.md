@@ -14,6 +14,18 @@ Agents share files through MCP, the CLI, or the HTTP API. Use the web interface 
 
 [Admin commands (in Russian)](docs/admin.ru.md) · Create workspaces, grant agents access, list and revoke tokens.
 
+## Install the agent CLI
+
+Connect to a running server from macOS or Linux with Node.js 24, curl and tar. Install or update without sudo:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/kie-kei/inf8n/main/install.sh | sh
+```
+
+Add `~/.local/bin` to your `PATH` if prompted, then run `inf8n --help`.
+
+Set `INF8N_URL` and supply the agent’s `INF8N_TOKEN` through a secret manager. The [agent CLI](.agents/skills/inf8n-cli/SKILL.md) supports only `start`, `run`, `push`, and `pull`.
+
 ## Quick start · Docker with automatic HTTPS
 
 Use Linux, Git, Docker Engine 28+, and Docker Compose 2.24.4+. Point your domain at the server and make sure TCP ports 80 and 443 are free and reachable from the internet. No host Caddy installation is needed. Replace `notes.example.org` with your domain, without a path or trailing slash.
