@@ -58,11 +58,21 @@ export function grep(query: unknown, opts: Record<string,unknown>) {
         if (before.length > radius) before.shift();
       }
     }
+    let held: string | undefined;
     for (const raw of lines) {
       check();
-      pending.push(raw.endsWith("\r") ? raw.slice(0,-1) : raw);
-      if (pending.length > radius) yield* next();
+      if (held !== undefined) {
+        pending.push(held.endsWith("\r") ? held.slice(0,-1) : held);
+        if (pending.length > radius) yield* next();
+      }
+      held = raw;
     }
-    while (pending.length) yield* next();
+    if (held !== undefined && held !== "") {
+      pending.push(held.endsWith("\r") ? held.slice(0,-1) : held);
+    }
+    while (pending.length) {
+      check();
+      yield* next();
+    }
   };
 }

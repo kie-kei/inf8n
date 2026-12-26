@@ -27,7 +27,14 @@ test("the manual, help and frozen SDK reflect global grants, not workspace autho
       assert.equal(names.includes(method),expected,method);
       assert.equal(manual.includes(method),expected,method);
     }
-    if (!writable) await run('sdk.help("commit")',"INVALID_PARAMETER");
+    assert.match(await run('return sdk.help("find")'),/segments/);
+    assert.match(await run('return sdk.help("grep")'),/2048/);
+    if (key!==admin) await run('sdk.help("rollback")',"INVALID_PARAMETER");
+    if (key!==admin && key!==publisher) await run('sdk.help("publish")',"INVALID_PARAMETER");
+    if (!writable) {
+      await run('sdk.help("commit")',"INVALID_PARAMETER");
+      assert.equal((await run('sdk.write("default","x","y")',"SCRIPT_ERROR")).name,"TypeError");
+    }
     if (key===publisher) {
       await run('sdk.write("default","x","y")',"FORBIDDEN");
       await run('sdk.publish("default","x")',"FORBIDDEN");

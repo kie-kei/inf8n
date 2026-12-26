@@ -59,8 +59,26 @@ test("grep searches literal substrings per line with bounded context and snapsho
   ]);
   assert.deepEqual(exact.items,[{...hits.items[0],before:["До"],after:["после","я.*"]}]);
   assert.deepEqual(filtered.items,[hits.items[1]]);
+  // Trailing newline terminators do not create phantom empty context lines, while real blank lines stay visible.
+  const [eofPlain,eofBlank] = await run(`
+    sdk.write("default","eof.md","alpha\\nbeta\\n");
+    sdk.write("default","blank.md","gamma\\n\\n");
+    return [sdk.grep("beta",{workspace:"default",glob:"eof.md",context:2}).items,
+      sdk.grep("gamma",{workspace:"default",glob:"blank.md",context:2}).items];
+  `);
+  assert.deepEqual(eofPlain[0].before,["alpha"]);
+  assert.deepEqual(eofPlain[0].after,[]);
+  assert.deepEqual(eofBlank[0].after,[""]);
   await run('sdk.grep("x",{workspace:"hidden"})',"NOT_FOUND");
   await run('sdk.grep("")',"INVALID_PARAMETER");
+  await run('sdk.grep("x".repeat(257))',"INVALID_PARAMETER");
+  await run('sdk.grep("a\\0b")',"INVALID_PARAMETER");
+  await run('sdk.find("x".repeat(513))',"INVALID_PARAMETER");
+  await run('sdk.find("a\\0b")',"INVALID_PARAMETER");
+  await run('sdk.grep("x",{context:-1})',"INVALID_PARAMETER");
+  await run('sdk.grep("x",{context:6})',"INVALID_PARAMETER");
+  await run('sdk.grep("x",{context:1.5})',"INVALID_PARAMETER");
+  await run('sdk.grep("x",{caseSensitive:"yes"})',"INVALID_PARAMETER");
   await run('sdk.grep("x",{regex:false})',"INVALID_PARAMETER");
 });
 

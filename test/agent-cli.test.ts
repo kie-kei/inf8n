@@ -28,8 +28,12 @@ test("installed agent CLI only exposes start, run, push and pull", async t => {
   const copy = join(home, "copy.md");
   writeFileSync(source, "agent note");
   assert.equal(invoke("push", "default", source, "note.md", "--mime", "text/markdown").version, 1);
-  const { session_id } = invoke("start");
+  const { session_id } = invoke("start", "--task", "review");
   assert.equal(invoke("run", session_id, 'return sdk.read("default", "note.md")').result, "agent note");
+  const failed = spawnSync(cli, ["run", session_id, `throw new Error("leak " + ${JSON.stringify(agentToken)})`], { env, encoding: "utf8" });
+  assert.notEqual(failed.status, 0);
+  assert.match(failed.stderr, /SCRIPT_ERROR.*Error.*\[redacted\]/);
+  assert.ok(!failed.stderr.includes(agentToken));
   invoke("pull", "default", "note.md", copy);
   assert.equal(readFileSync(copy, "utf8"), "agent note");
 });

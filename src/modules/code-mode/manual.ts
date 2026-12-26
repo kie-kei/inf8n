@@ -82,7 +82,7 @@ const modules = [
 export function registry(db: DatabaseSync, user: ReturnType<typeof authenticate>) {
   const admin = user.role === "admin";
   const grants = user.role === "agent" && db.prepare(`
-    SELECT max(access='rw') AS writable, max(can_publish) AS publish
+    SELECT max(access='rw') AS writable, max(access='rw' AND can_publish) AS publish
     FROM workspace_grants WHERE token_id=?
   `).get(user.id);
   const allowed = {
