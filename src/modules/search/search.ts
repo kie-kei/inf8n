@@ -2,10 +2,12 @@ import type { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { blobsFor } from "../../infrastructure/cas.ts";
-import { visibleFile, needsOverlay, type Snapshot, versionAuthor } from "../workspace/index.ts";
+import { fileLines, visibleFile, needsOverlay, type Snapshot, versionAuthor } from "../workspace/index.ts";
 import { authorize, type authenticate } from "../access/index.ts";
 import { options, page } from "../../shared/pages.ts";
-import { filePath, input } from "../../shared/validation.ts";
+import { grep } from "./grep.ts";
+import { glob } from "./glob.ts";
+import { ApiError, filePath, input } from "../../shared/validation.ts";
 
 // Literal words (AND) plus an optional trailing star per token. No raw FTS syntax.
 function expression(value: unknown) {
@@ -66,12 +68,7 @@ export function search(db: DatabaseSync, user: ReturnType<typeof authenticate>, 
                        snapshot?: Snapshot) {
   const match = expression(query);
   const {limit, offset, data} = options(opts, ["workspace", "prefix"]);
-  const { workspace, prefix } = data;
-  input(workspace === undefined || typeof workspace === "string");
-  input(prefix === undefined || typeof prefix === "string");
-  const workspaceId = workspace === undefined ? null : authorize(db,user.id,workspace,"read").workspaceId;
-  const dir = prefix ? filePath(prefix) + "/" : "";
-  const scope = { $ws:workspaceId, $dir:dir, $admin:Number(user.role==="admin"), $token:user.id };
+  const scope = searchScope(db,user,data);
   const delta = !!snapshot && needsOverlay(db,snapshot);
   if (delta) indexDelta(db, snapshot, scope);
   // Resolve only the ranked page, against the same snapshot used for snippets.
@@ -88,4 +85,54 @@ export function search(db: DatabaseSync, user: ReturnType<typeof authenticate>, 
     ${order}
   `).iterate({...scope,$match:match,$limit:limit+1,$offset:offset});
   return page(rows,limit,offset);
+}
+
+function searchScope(db: DatabaseSync, user: ReturnType<typeof authenticate>, data: Record<string,unknown>) {
+  const { workspace, prefix } = data;
+  input(workspace === undefined || typeof workspace === "string");
+  input(prefix === undefined || typeof prefix === "string");
+  const workspaceId = workspace === undefined ? null : authorize(db,user.id,workspace,"read").workspaceId;
+  const dir = prefix ? filePath(prefix) + "/" : "";
+  const scope = { $ws:workspaceId, $dir:dir, $admin:Number(user.role==="admin"), $token:user.id };
+  return scope;
+}
+
+export function scan(db: DatabaseSync, user: ReturnType<typeof authenticate>, snapshot: Snapshot,
+                     deadline: number, method: "find" | "grep", query: unknown, opts: unknown) {
+  const extra = method === "grep" ? ["glob","context","caseSensitive"] : [];
+  const {limit,offset,data} = options(opts,["workspace","prefix",...extra]);
+  const hits = method === "grep" ? grep(query,data) : null;
+  const match = method === "find" ? glob(query) : data.glob === undefined ? null : glob(data.glob);
+  const scope = searchScope(db,user,data);
+  const source = needsOverlay(db,snapshot) ? "visible_files" :
+    "(SELECT * FROM current_files JOIN file_revisions USING(workspace_id,path,version))";
+  const rows = db.prepare(`
+    SELECT w.name AS workspace, p.workspace_id, p.path, p.type, p.size, p.version, ${versionAuthor}
+    FROM ${source} p JOIN workspaces w ON w.id=p.workspace_id
+    WHERE ${visible} ORDER BY workspace, p.path
+  `).iterate(scope);
+  function check() {
+    if (performance.now() >= deadline) throw new ApiError(408,"TIMEOUT");
+  }
+  function* results() {
+    let skip = offset;
+    for (const {workspace_id,...file} of rows) {
+      check();
+      const path = String(file.path);
+      if (match && !match(path)) continue;
+      if (!hits) {
+        if (skip) skip--;
+        else yield file;
+        continue;
+      }
+      if (file.type === "binary") continue;
+      const source = visibleFile(db,snapshot,Number(workspace_id),path)!.source;
+      const {workspace,version,author} = file;
+      for (const hit of hits(fileLines(db,source,Infinity),check)) {
+        if (skip) skip--;
+        else yield {workspace,path,version,author,...hit};
+      }
+    }
+  }
+  return page(results(),limit,offset);
 }

@@ -31,6 +31,18 @@ async function setup(t: TestContext, env: NodeJS.ProcessEnv = {}) {
   return { dir, server, post, start, run, revoke, admin, agent };
 }
 
+test("start accepts an empty request or a bounded task",async t=>{
+  const {server,post,agent} = await setup(t);
+  assert.equal((await fetch(server.url+"/api/start",{method:"POST",headers:{authorization:"Bearer "+agent}})).status,200);
+  assert.equal((await post("start",undefined)).status,200);
+  assert.equal((await post("start",{task:"  "+"😀".repeat(512)})).status,200);
+  for(const task of [""," ","bad\nline","x".repeat(513),true,null]) {
+    const response = await post("start",{task});
+    assert.equal(response.status,400);
+    assert.equal((await response.json()).error,"INVALID_PARAMETER");
+  }
+});
+
 test("start fixes HEAD, returns a bounded private preview and unique sessions", async t => {
   const { server, start, post, admin } = await setup(t);
   const empty = await start();
@@ -52,7 +64,7 @@ test("start fixes HEAD, returns a bounded private preview and unique sessions", 
   const preview = await start(admin);
   assert.ok(Buffer.byteLength(JSON.stringify(preview)) <= 16384);
   assert.equal(preview.truncated, true);
-  assert.equal(preview.manual, session.manual);
+  assert.notEqual(preview.manual, session.manual);
 });
 
 test("run executes async guest JS with fresh globals and captures console and JSON return", async t => {
@@ -104,6 +116,41 @@ test("synchronous SDK returns copies, paginates with current grants and exposes 
   }
 });
 
+test("script errors report only safe guest diagnostics", async t => {
+  const {start,run} = await setup(t);
+  const {session_id} = await start();
+  for (const [source,name] of [
+    ["const x = ;","SyntaxError"], ["missing","ReferenceError"], ["null.x","TypeError"],
+    ['throw new Error("boom")',"Error"], ['await Promise.reject(new RangeError("bad"))',"RangeError"],
+  ]) {
+    const response = await run(session_id, 'console.log("private");\n'+source);
+    assert.equal(response.status,422);
+    const body = await response.json();
+    assert.equal(body.error,"SCRIPT_ERROR");
+    assert.equal(body.name,name);
+    assert.equal(body.line,2);
+    assert.doesNotMatch(JSON.stringify(body),/stdout|private|eval\.js|bootstrap|\/Users/);
+  }
+  for (const [value,message] of [
+    ["undefined","undefined"], ["false","false"], ["42n","42"], ['Symbol("x")',"Symbol(x)"], ["42","42"], ['"boom"',"boom"], ["null","null"], ["Object.create(null)","[Object]"],
+    ["{get name(){while(true){}},get message(){while(true){}}}","[Object]"],
+    ["new Proxy({}, {getPrototypeOf(){while(true){}}})","[Object]"],
+  ]) {
+    assert.deepEqual(await (await run(session_id,"throw "+value)).json(),{error:"SCRIPT_ERROR",name:"Thrown",message});
+  }
+  const hostile = await (await run(session_id,`
+    const e = new URIError();
+    for (const k of ["message","name","stack"]) Object.defineProperty(e,k,{get(){while(true){}}});
+    throw e;
+  `)).json();
+  assert.deepEqual(hostile,{error:"SCRIPT_ERROR",name:"URIError",message:""});
+  const deep = await (await run(session_id,'function f(n){if(n)return f(n-1);throw new EvalError()} f(300)')).json();
+  assert.equal(deep.name,"EvalError");
+  assert.ok(Buffer.byteLength(deep.stack)<=4096);
+  const large = await (await run(session_id,'throw new Error("я😀".repeat(2000))')).json();
+  assert.ok(large.message.isWellFormed() && Buffer.byteLength(large.message)<=1024);
+});
+
 test("enforces source, RPC, output and guest allocation budgets without partial results", async t => {
   const { start, run, server } = await setup(t);
   const { session_id } = await start();
@@ -126,7 +173,9 @@ test("enforces source, RPC, output and guest allocation budgets without partial 
     ['throw new Error("test")', "SCRIPT_ERROR"],
   ] as const) {
     const response = await run(session_id, source);
-    assert.deepEqual(await response.json(), { error }, error);
+    const body = await response.json();
+    if (error === "SCRIPT_ERROR") assert.equal(body.name, "Error");
+    else assert.deepEqual(body, { error }, error);
   }
   assert.equal((await fetch(server.url + "/health")).status, 200);
   assert.deepEqual(await (await run(session_id, "return 42")).json(), { result: 42, stdout: "" });
@@ -219,6 +268,7 @@ test("CLI start and run use the same token-bound sessions as REST", async t => {
   writeFileSync(input, "# Example");
   const pushed = invokeCli(["push", "default", input, "note.md"], env);
   assert.equal(pushed.status, 0, pushed.stderr);
+  assert.equal(invokeCli(["start","--task","review"], env).status,0);
   const started = invokeCli(["start"], env);
   assert.equal(started.status, 0, started.stderr);
   const { session_id, base_rev } = JSON.parse(started.stdout);
@@ -234,9 +284,9 @@ test("CLI start and run use the same token-bound sessions as REST", async t => {
   const piped = invokeCli(["run", session_id, "-"], env, "return await 42");
   assert.equal(piped.status, 0, piped.stderr);
   assert.equal(JSON.parse(piped.stdout).result, 42);
-  const failed = invokeCli(["run", session_id, "throw 1"], env);
+  const failed = invokeCli(["run", session_id, 'throw new Error("oops")'], env);
   assert.notEqual(failed.status, 0);
-  assert.match(failed.stderr, /SCRIPT_ERROR/);
+  assert.match(failed.stderr, /SCRIPT_ERROR.*Error.*oops.*line/);
   assert.ok(!failed.stderr.includes(agent));
 });
 

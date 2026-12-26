@@ -7,4 +7,5 @@ export {
 } from "./staging.ts";
 export { diff, status } from "./status.ts";
 export { commit } from "./commit.ts";
+export { fileLines } from "./lines.ts";
 export { navigate } from "./markdown.ts";

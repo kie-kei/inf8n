@@ -5,7 +5,7 @@ process.umask(0o077);
 
 const usage = `Set INF8N_URL and INF8N_TOKEN. Commands return JSON.
 
-  inf8n start
+  inf8n start [--task TEXT]
   inf8n run SESSION_ID CODE  (use - for stdin)
   inf8n push WORKSPACE LOCAL PATH [--if-version N] [--mime TYPE]
   inf8n pull WORKSPACE PATH LOCAL`;

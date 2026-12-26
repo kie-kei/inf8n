@@ -66,7 +66,7 @@ test("rollback checks admin and global base, preserves other workspaces and chec
     sdk.commit("second");
     sdk.write("default","temp","staged");
   `);
-  await (await start(agent)).run('sdk.rollback(1)',"FORBIDDEN");
+  await (await start(agent)).run('sdk.rollback(1)',"SCRIPT_ERROR");
   await staleSession.run('sdk.rollback(1)',"OCC_CONFLICT");
   await owner.run('sdk.rollback(1)',"STAGING_NOT_EMPTY");
   assert.equal((await owner.run('return sdk.status()')).items.length,1);

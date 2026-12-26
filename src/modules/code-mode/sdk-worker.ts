@@ -8,9 +8,9 @@ import {
 } from "../workspace/index.ts";
 import { publish } from "../publications/index.ts";
 import { readView } from "../../infrastructure/storage.ts";
-import { search } from "../search/index.ts";
+import { scan, search } from "../search/index.ts";
 import { authenticate, authorize, listWorkspaces } from "../access/index.ts";
-import { help, manual } from "./manual.ts";
+import { registry } from "./manual.ts";
 import { options } from "../../shared/pages.ts";
 import { rpcLimit } from "../../shared/limits.ts";
 import { ApiError, filePath, input, object } from "../../shared/validation.ts";
@@ -60,15 +60,18 @@ port.on("message", (text: string) => {
 });
 
 function dispatch(user: ReturnType<typeof authenticate>, method: string, args: unknown[]) {
-  if (method === "whoami") {
+  const {routes,topics,manual} = registry(db,user);
+  const route = routes.get(method);
+  if (!route) throw new ApiError(403,"FORBIDDEN");
+  if (route === "whoami") {
     input(!args.length);
     return { result: { name: user.name, role: user.role } };
   }
-  if (["outline","readSection","readLines"].includes(method)) {
+  if (route === "outline") {
     return { result: navigate(db,snapshot,user.id,method,args) };
   }
   if (method === "readAt") return { result: readAt(db,user.id,args) };
-  if (method === "history") {
+  if (route === "history") {
     input(args.length <= 1);
     const {limit,offset,data} = options(args[0],["rev"]);
     const rev = data.rev;
@@ -78,11 +81,15 @@ function dispatch(user: ReturnType<typeof authenticate>, method: string, args: u
     }
     return { result: history(db,user,limit,offset) };
   }
-  if (method === "search") {
+  if (route === "find" || route === "grep") {
+    input(args.length <= 2);
+    return readView(db, () => ({ result: scan(db,user,snapshot,workerData.deadline,route,args[0],args[1]) }));
+  }
+  if (route === "search") {
     input(args.length <= 2);
     return readView(db, () => ({ result: search(db,user,args[0],args[1],snapshot) }));
   }
-  if (method === "tree" || method === "ls") {
+  if (route === "tree") {
     const [workspace, prefix, requestedDepth, opts] = args;
     input(typeof workspace === "string" && args.length <= 4);
     input(prefix == null || typeof prefix === "string");
@@ -114,13 +121,13 @@ function dispatch(user: ReturnType<typeof authenticate>, method: string, args: u
     input(args.length <= 1);
     return readView(db, () => ({ result: status(db,snapshot,user.id,args[0]) }));
   }
-  if (method === "publish") {
+  if (route === "publish") {
     input(args.length === 2 || args.length === 3);
     const [workspace,path,title] = args;
     const data = {workspace,path,title,rev:snapshot.baseRev};
     return {result:publish(db,user.id,data,{snapshot,beforeCommit})};
   }
-  if (method === "commit" || method === "rollback") {
+  if (route === "commit" || route === "rollback") {
     let result;
     if (method === "commit") {
       input(args.length === 1);
@@ -140,16 +147,16 @@ function dispatch(user: ReturnType<typeof authenticate>, method: string, args: u
     resetOverlay(db, snapshot);
     return { result, committed: result.rev };
   }
-  if (["read", "write", "readBase64", "writeBase64", "append", "delete"].includes(method)) {
+  if (route === "files") {
     return editFile(db, snapshot, user.id, method, args, workerData.maxBytes);
   }
   input(args.length <= 1);
-  if (method === "help") {
+  if (route === "help") {
     if (args[0] === undefined) return { result: manual };
-    input(typeof args[0] === "string" && Object.hasOwn(help,args[0]));
-    return { result: help[args[0]] };
+    input(typeof args[0] === "string" && topics.has(args[0]));
+    return { result: topics.get(args[0]) };
   }
-  input(method === "workspaces");
+  input(route === "workspaces");
   const { limit, offset } = options(args[0]);
   return { result: listWorkspaces(db, user, limit, offset) };
 }

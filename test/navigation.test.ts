@@ -2,6 +2,89 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { sdkServer } from "./sdk-harness.ts";
 
+test("find matches path segments and pages the visible snapshot plus staging",async t=>{
+  const {start,agent,api} = await sdkServer(t);
+  await api("workspaces","POST",{name:"hidden"});
+  const {run} = await start(agent);
+  await run(`
+    for(const path of ["current.md","a/b/current.md","gone.md",".dot"]) sdk.write("default",path,"x");
+    sdk.commit("files");
+  `);
+  await (await start()).run('sdk.delete("default","current.md");sdk.write("hidden","current.md","x");sdk.commit("later")');
+  const [first,rest,root,nested,none] = await run(`
+    sdk.delete("default","gone.md"); sdk.write("default","a/current.md","я");
+    return [sdk.find("**/current.md",{limit:1}),sdk.find("**/current.md",{offset:1}),
+      sdk.find("*"),sdk.find("?/current.*",{prefix:"a",workspace:"default"}),sdk.find("**/**/**/**/**x")];
+  `);
+  assert.equal(first.items[0].path,"a/b/current.md");
+  assert.equal(first.nextOffset,1);
+  assert.equal(first.truncated,true);
+  assert.equal(rest.items[1].path,"current.md");
+  assert.equal(rest.items[1].author,"agent");
+  assert.equal(rest.nextOffset,null);
+  assert.deepEqual(root.items.map((f:{path:string})=>f.path),[".dot","current.md"]);
+  assert.deepEqual(nested.items,[{workspace:"default",path:"a/current.md",version:null,author:null,size:2,type:"markdown"}]);
+  assert.deepEqual(none.items,[]);
+  await run('sdk.find("")',"INVALID_PARAMETER");
+  await run('sdk.find("*",{workspace:"hidden"})',"NOT_FOUND");
+});
+
+test("grep searches literal substrings per line with bounded context and snapshot visibility",async t=>{
+  const {start,agent,api} = await sdkServer(t);
+  await api("workspaces","POST",{name:"hidden"});
+  const {run} = await start(agent);
+  await run(`
+    sdk.write("default","a/x.md","До\\r\\nЯ.* Я.*\\r\\nпосле\\nя.*");
+    sdk.write("default","gone","Я.*");
+    sdk.writeBase64("default","a/file","AP8=");
+    sdk.commit("files");
+  `);
+  await (await start()).run('sdk.delete("default","a/x.md");sdk.write("hidden","x","Я.*");sdk.commit("later")');
+  const [hits,exact,filtered] = await run(`
+    sdk.delete("default","gone");
+    sdk.write("default","b","я.*");
+    return [sdk.grep("я.*"),sdk.grep("Я.*",{caseSensitive:true,context:2}),
+      sdk.grep("я.*",{workspace:"default",glob:"**/*.md",prefix:"a",offset:1})];
+  `);
+  assert.deepEqual(hits.items,[
+    {workspace:"default",path:"a/x.md",line:2,text:"Я.* Я.*",version:1,author:"agent"},
+    {workspace:"default",path:"a/x.md",line:4,text:"я.*",version:1,author:"agent"},
+    {workspace:"default",path:"b",line:1,text:"я.*",version:null,author:null},
+  ]);
+  assert.deepEqual(exact.items,[{...hits.items[0],before:["До"],after:["после","я.*"]}]);
+  assert.deepEqual(filtered.items,[hits.items[1]]);
+  await run('sdk.grep("x",{workspace:"hidden"})',"NOT_FOUND");
+  await run('sdk.grep("")',"INVALID_PARAMETER");
+  await run('sdk.grep("x",{regex:false})',"INVALID_PARAMETER");
+});
+
+test("grep scans past the RPC limit, keeps the match and pages whole UTF-8 snippets",async t=>{
+  const {start,url,admin} = await sdkServer(t);
+  const response = await fetch(url+"/api/files?workspace=default&path=big.txt",{
+    method:"PUT",headers:{authorization:"Bearer "+admin},
+    body:"😀".repeat(900)+"\r\n"+"я".repeat(4500000)+"needle"+"😀".repeat(600)+"\nend",
+  });
+  assert.ok(response.ok);
+  const {run} = await start();
+  const [hit] = (await run('return sdk.grep("needle",{context:1})')).items;
+  assert.equal(hit.line,2);
+  assert.equal(hit.lineTruncated,true);
+  assert.equal(hit.contextTruncated,true);
+  assert.match(hit.text,/needle/);
+  assert.deepEqual(hit.after,["end"]);
+  for (const text of [hit.text,hit.before[0]]) {
+    assert.ok(text.isWellFormed() && Buffer.byteLength(text)<=2048);
+    assert.ok(!text.includes("�"));
+  }
+  const page = await run(`
+    sdk.write("default","many",("hit"+"я".repeat(1100)+"\\n").repeat(200));
+    return sdk.grep("hit",{context:2,limit:500});
+  `);
+  assert.ok(page.truncated && page.nextOffset>0);
+  assert.equal(page.nextOffset,page.items.length);
+  assert.equal((await run('return sdk.grep("hit",{offset:'+page.nextOffset+',limit:1})')).items[0].line,page.nextOffset+1);
+});
+
 test("whoami returns only the authenticated token name and role", async t => {
   const {start,agent,admin,api} = await sdkServer(t);
   const reader = await (await api("tokens","POST",{name:"observer",role:"reader"})).json();

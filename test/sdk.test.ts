@@ -5,6 +5,36 @@ import { join } from "node:path";
 import { invokeCli, tempDir } from "./harness.ts";
 import { sdkServer } from "./sdk-harness.ts";
 
+test("the manual, help and frozen SDK reflect global grants, not workspace authorization",async t=>{
+  const {start,api,agent,admin} = await sdkServer(t);
+  await api("workspaces","POST",{name:"other"});
+  async function token(name:string,role:string,grants:unknown[]) {
+    return (await (await api("tokens","POST",{name,role,grants})).json()).token;
+  }
+  const ro = {workspace:"default",access:"ro"};
+  const publisher = await token("both","agent",[ro,{workspace:"other",access:"rw",publish:true}]);
+  for(const key of [admin,publisher,agent,await token("ro","agent",[ro]),await token("none","agent",[]),await token("read-only","reader",[ro])]) {
+    assert.ok(key);
+    const {preview,run} = await start(key);
+    const [names,manual,files,frozen] = await run('return [Object.keys(sdk),sdk.help(),sdk.help("files"),Object.isFrozen(sdk)]');
+    assert.ok(frozen);
+    assert.equal(manual,preview.manual);
+    const writable = [agent,admin,publisher].includes(key);
+    assert.equal(/write|delete|append/.test(files),writable);
+    for(const method of ["status","diff","discard","refresh","read","write","writeBase64","append","delete","commit","publish","rollback"]) {
+      const expected = method==="rollback" ? key===admin : method==="publish" ? key===admin || key===publisher :
+        ["write","writeBase64","append","delete","commit"].includes(method) ? writable : true;
+      assert.equal(names.includes(method),expected,method);
+      assert.equal(manual.includes(method),expected,method);
+    }
+    if (!writable) await run('sdk.help("commit")',"INVALID_PARAMETER");
+    if (key===publisher) {
+      await run('sdk.write("default","x","y")',"FORBIDDEN");
+      await run('sdk.publish("default","x")',"FORBIDDEN");
+    }
+  }
+});
+
 test("staged text survives runs but is private and discarded on script failure", async t => {
   const { start, agent } = await sdkServer(t);
   const a = await start(agent), b = await start(agent);
@@ -115,7 +145,7 @@ test("staging and commit enforce workspace grants, protected and append-only pat
   const a = await start(agent), owner = await start();
   await api("workspaces","POST",{ name:"private" });
   const reader = await (await api("tokens","POST",{name:"extra-reader", role:"reader",grants:[{workspace:"default",access:"ro"}]})).json();
-  await (await start(reader.token)).run('sdk.write("default","a","bad")',"FORBIDDEN");
+  assert.equal((await (await start(reader.token)).run('sdk.write("default","a","bad")',"SCRIPT_ERROR")).name,"TypeError");
   await a.run('sdk.write("private","a","bad")',"NOT_FOUND");
   await a.run('sdk.write("default","../a","bad")',"INVALID_PATH");
   await a.run('sdk.write("default","p","staged")');

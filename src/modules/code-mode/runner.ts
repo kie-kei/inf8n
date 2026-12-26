@@ -54,6 +54,7 @@ function fail(error: string): never {
 }
 
 checkIsolation();
+const methods = receive(kind.methods, 4096);
 const code = receive(kind.source, sourceLimit);
 // The Emscripten allocator alone does not reliably account for multiple
 // ArrayBuffers. Cap *all* linear memory, including QuickJS and its stack.
@@ -96,6 +97,67 @@ const rpc = vm.newFunction("rpc", request => {
   send(kind.request, boundedString(request, rpcLimit, "RPC_LIMIT"));
   return vm.newString(receive(kind.reply, rpcLimit));
 });
+// Capture intrinsics before user code. The native brand check excludes proxies;
+// never walk an untrusted prototype chain or read accessor descriptors.
+const describe = vm.unwrapResult(vm.evalCode(`
+  (() => {
+    const {isError} = Error;
+    const {getOwnPropertyDescriptor, getPrototypeOf, hasOwn, create} = Object;
+    const types = [TypeError, ReferenceError, SyntaxError, RangeError, URIError, EvalError, Error]
+      .map(t => [t.prototype,t.name]);
+    const slice = Function.prototype.call.bind(String.prototype.slice);
+    const string = String, stringify = JSON.stringify;
+    function data(e,key,max) {
+      const d = getOwnPropertyDescriptor(e,key);
+      return d && hasOwn(d,"value") && typeof d.value === "string" ? slice(d.value,0,max) : "";
+    }
+    return e => {
+      const info = create(null);
+      if (isError(e)) {
+        info.name = "Error";
+        const proto = getPrototypeOf(e);
+        for (let i=0; i<types.length; i++) if (types[i][0] === proto) info.name = types[i][1];
+        info.message = data(e,"message",1024);
+        info.stack = data(e,"stack",8192);
+      } else {
+        info.name = "Thrown";
+        info.message = e !== null && (typeof e === "object" || typeof e === "function")
+          ? "[Object]" : slice(string(e),0,1024);
+      }
+      return stringify(info);
+    };
+  })()
+`));
+
+function scriptError(value: QuickJSHandle): never {
+  const result = vm.callFunction(describe, vm.undefined, value);
+  if (result.error) fail("SCRIPT_ERROR");
+  const {name,message,stack} = JSON.parse(vm.getString(result.value));
+  let text = "";
+  for (const c of message.toWellFormed()) {
+    if (Buffer.byteLength(text) + Buffer.byteLength(c) > 1024) break;
+    text += c;
+  }
+  const info: Record<string, unknown> = {name,message:text};
+  let frames = "";
+  // AsyncFunction inserts two lines before the body. Rebuild frames from
+  // coordinates only, never forwarding arbitrary stack text or host paths.
+  const lines = code.split(/\r\n?|\n|\u2028|\u2029/).length;
+  for (const frame of stack?.split("\n") ?? []) {
+    const match = /^    at (?:.* \()?<input>:(\d{1,8}):(\d{1,8})\)?$/.exec(frame);
+    if (!match) continue;
+    const line = Number(match[1])-2, column = Number(match[2]);
+    if (line < 1 || line > lines || !column) continue;
+    const location = "    at <input>:" + line + ":" + column + "\n";
+    if (frames.length + location.length > 4096) break;
+    if (!frames) Object.assign(info,{line,column});
+    frames += location;
+  }
+  if (frames) info.stack = frames;
+  send(kind.diagnostic, JSON.stringify(info));
+  process.exit(1);
+}
+
 const bootstrap = vm.unwrapResult(vm.evalCode(`
   ((log, rpc) => {
     const { stringify, parse } = JSON;
@@ -218,32 +280,9 @@ const bootstrap = vm.unwrapResult(vm.evalCode(`
       if (args.length && args[args.length-1] === undefined) request.lastUndefined = true;
       return parse(rpc(encode(request, {left:${rpcLimit}}, rpc)));
     };
-    globalThis.sdk = Object.freeze({
-      workspaces: (...args) => call("workspaces", args),
-      publish: (...args) => call("publish", args),
-      rollback: (...args) => call("rollback", args),
-      readAt: (...args) => call("readAt", args),
-      whoami: (...args) => call("whoami", args),
-      history: (...args) => call("history", args),
-      outline: (...args) => call("outline", args),
-      readLines: (...args) => call("readLines", args),
-      readSection: (...args) => call("readSection", args),
-      search: (...args) => call("search", args),
-      ls: (...args) => call("ls", args),
-      tree: (...args) => call("tree", args),
-      diff: (...args) => call("diff", args),
-      status: (...args) => call("status", args),
-      discard: (...args) => call("discard", args),
-      refresh: (...args) => call("refresh", args),
-      readBase64: (...args) => call("readBase64", args),
-      writeBase64: (...args) => call("writeBase64", args),
-      append: (...args) => call("append", args),
-      delete: (...args) => call("delete", args),
-      commit: (...args) => call("commit", args),
-      help: (...args) => call("help", args),
-      read: (...args) => call("read", args),
-      write: (...args) => call("write", args),
-    });
+    const sdk = create(null);
+    for (const method of ${methods}) sdk[method] = (...args) => call(method, args);
+    globalThis.sdk = Object.freeze(sdk);
     function printText(text) {
       // stdout is already quoted in the response envelope.
       output.left = stringBytes(text,output.left+2,log);
@@ -263,12 +302,13 @@ const bootstrap = vm.unwrapResult(vm.evalCode(`
 `));
 const evaluate = vm.unwrapResult(vm.callFunction(bootstrap, vm.undefined, log, rpc));
 const result = vm.callFunction(evaluate, vm.undefined, vm.newString(code));
-if (result.error) fail("SCRIPT_ERROR");
+if (result.error) scriptError(result.error);
 while (runtime.hasPendingJob()) {
   const jobs = runtime.executePendingJobs(1);
-  if (jobs.error) fail("SCRIPT_ERROR");
+  if (jobs.error) scriptError(jobs.error);
 }
 const state = vm.getPromiseState(result.value);
+if (state.type === "rejected") scriptError(state.error);
 if (state.type !== "fulfilled") fail("SCRIPT_ERROR");
 const json = boundedString(state.value, remaining, "OUTPUT_LIMIT");
 send(kind.result, '{"result":' + json + ',"stdout":"' + stdout + '"}');

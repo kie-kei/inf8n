@@ -1,1 +1,1 @@
-export { search } from "./search.ts";
+export { scan, search } from "./search.ts";

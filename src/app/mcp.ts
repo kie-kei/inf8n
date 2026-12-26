@@ -13,7 +13,7 @@ const tools = [
   {
     name: "inf8n_start",
     description: "Open a Code Mode session on the user's persistent knowledge base and memory. Call this first when personal or project context may help. Returns session_id, SDK manual, base_rev, workspaces, and top-level file tree — inspect tree and read any root overview or instructions document in the relevant workspace before acting.",
-    inputSchema: { type:"object", properties:{}, additionalProperties:false },
+    inputSchema: { type:"object", properties:{task:{type:"string"}}, required:[], additionalProperties:false },
   },
   {
     name: "inf8n_run",
@@ -79,7 +79,8 @@ export async function mcp(req: IncomingMessage, res: ServerResponse, call: Call)
     const tool = tools.find(t => t.name === name);
     if (!tool) return error(-32602, "Unknown tool");
     const fields = Object.keys(tool.inputSchema.properties);
-    if (!record(args) || Object.keys(args).length !== fields.length || fields.some(k => typeof args[k] !== "string")) {
+    if (!record(args) || Object.keys(args).some(k => !fields.includes(k)) ||
+        tool.inputSchema.required.some(k => typeof args[k] !== "string")) {
       return error(-32602, "Invalid tool arguments");
     }
     const content = (value: unknown) => [{ type:"text", text:JSON.stringify(value) }];

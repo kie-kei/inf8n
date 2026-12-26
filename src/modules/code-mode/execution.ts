@@ -33,6 +33,7 @@ function launch(dataDir: string) {
 export type Update = { entry: Entry } | { removed: string } | { committed: number } | { reset: number };
 
 interface RpcOwner {
+  methods: string[];
   database: string | null;
   tokenId: number;
   snapshot: Snapshot;
@@ -60,6 +61,7 @@ export async function execute(dataDir: string, code: string, signal: AbortSignal
   child.once("error", () => stop(new ApiError(503, "RUNNER_UNAVAILABLE")));
   child.stdin.on("error", () => stop(new ApiError(503, "RUNNER_UNAVAILABLE")));
   try {
+    child.stdin.write(frame(kind.methods, JSON.stringify(owner.methods)));
     child.stdin.write(frame(kind.source, code));
     const header = Buffer.alloc(headerSize);
     let used = 0;
@@ -108,7 +110,11 @@ export async function execute(dataDir: string, code: string, signal: AbortSignal
           continue;
         }
         if (header[0] === kind.result) return JSON.parse(text);
-        if (header[0] === kind.error && ["SCRIPT_ERROR", "MEMORY_LIMIT", "OUTPUT_LIMIT", "RPC_LIMIT"].includes(text)) {
+        if (header[0] === kind.diagnostic) throw new ApiError(422, "SCRIPT_ERROR", JSON.parse(text));
+        if (header[0] === kind.error && text === "SCRIPT_ERROR") {
+          throw new ApiError(422, text, {name:"Error",message:"Script did not complete"});
+        }
+        if (header[0] === kind.error && ["MEMORY_LIMIT", "OUTPUT_LIMIT", "RPC_LIMIT"].includes(text)) {
           throw new ApiError(422, text);
         }
         throw new ApiError(503, "RUNNER_UNAVAILABLE");

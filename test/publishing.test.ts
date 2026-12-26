@@ -111,7 +111,7 @@ test("permission, staged create/change/delete and version-specific MIME checks l
   const reader = await (await api("tokens","POST",{name:"extra-reader", role:"reader",grants:[{workspace:"default",access:"ro"}]})).json();
   for (const token of [agent,reader.token]) {
     assert.equal((await api("publish","POST",{...doc,rev:1},token)).status,403);
-    await (await start(token)).run(publish,"FORBIDDEN");
+    await (await start(token)).run(publish,"SCRIPT_ERROR");
   }
   for (const edit of [write+'"new")','sdk.delete("default","private/report.md")']) {
     await writer.run(edit+';'+publish,"PATH_STAGED");

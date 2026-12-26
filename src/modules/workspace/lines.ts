@@ -6,7 +6,7 @@ import { StringDecoder } from "node:string_decoder";
 import { ApiError } from "../../shared/validation.ts";
 import { rpcLimit } from "../../shared/limits.ts";
 
-export function* fileLines(db: DatabaseSync, source: string | Uint8Array | null): Generator<string,void> {
+export function* fileLines(db: DatabaseSync, source: string | Uint8Array | null, maxLine = rpcLimit): Generator<string,void> {
   if (source === null) return;
   const fd = typeof source === "string" ? openSync(join(blobsFor(db), source), "r") : null;
   const chunk = Buffer.allocUnsafe(65536);
@@ -20,10 +20,11 @@ export function* fileLines(db: DatabaseSync, source: string | Uint8Array | null)
         : readSync(fd, chunk);
       if (!length) break;
       pos += length;
-      const lines = (rest + decoder.write(chunk.subarray(0, length))).split("\n");
+      const lines = decoder.write(chunk.subarray(0, length)).split("\n");
+      lines[0] = rest + lines[0];
       rest = lines.pop()!;
       yield* lines;
-      if (rest.length > rpcLimit) throw new ApiError(413, "RPC_LIMIT");
+      if (rest.length > maxLine) throw new ApiError(413, "RPC_LIMIT");
     }
     yield rest + decoder.end();
   } finally { if (fd !== null) closeSync(fd); }

@@ -84,7 +84,7 @@ export function createApi(db: DatabaseSync, dataDir: string) {
     if (route === "/mcp") {
       const result = await mcp(req, res, async (method, args) => {
         const owner = authenticate(db, token);
-        if (method === "inf8n_start") return sessions.start(owner);
+        if (method === "inf8n_start") return sessions.start(owner, args);
         return sessions.run(owner, args, disconnect(res));
       });
       if (result === undefined) {
@@ -113,7 +113,8 @@ export function createApi(db: DatabaseSync, dataDir: string) {
       return json(res, 200, await sessions.run(authenticate(db, token), body, disconnect(res)));
     }
     if (req.method === "POST" && route === "/api/start") {
-      return json(res, 200, sessions.start(user));
+      const body = await readJson(req, undefined, true);
+      return json(res, 200, sessions.start(authenticate(db, token), body));
     }
     if (req.method === "POST" && route === "/api/rollback") {
       // Never silently widen a workspace rollback to all workspaces.

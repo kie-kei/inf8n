@@ -40,7 +40,9 @@ export async function request(
   const response = await fetch(url, { ...options, headers, redirect: "error" });
   if (!response.ok) {
     const details = await response.json().catch(() => null);
-    const report = details?.conflicts ? " " + JSON.stringify(details) : "";
+    const report = details?.error === "SCRIPT_ERROR"
+      ? " " + JSON.stringify(details, ["name","message","line","column","stack"]).replaceAll(token, "[redacted]")
+      : details?.conflicts ? " " + JSON.stringify(details) : "";
     throw new Error(`HTTP ${response.status} ${details?.error ?? response.statusText}${report}`);
   }
   return response;
@@ -48,13 +50,13 @@ export async function request(
 
 export async function remote(command: "start" | "run" | "push" | "pull", args: string[]) {
   if (command === "start" || command === "run") {
-    const { positionals, values } = parseArgs({ args, allowPositionals: true, options: auth });
+    const { positionals, values } = parseArgs({ args, allowPositionals: true, options: { ...auth, ...(command === "start" ? { task: str } : {}) } });
     const [session_id, source] = positionals;
     if (command === "start" ? positionals.length : !session_id || positionals.length !== 2) {
-      throw new Error("Usage: inf8n start | run SESSION_ID CODE (use - for stdin)");
+      throw new Error("Usage: inf8n start [--task TEXT] | run SESSION_ID CODE (use - for stdin)");
     }
     const code = source === "-" ? await readUtf8(process.stdin, sourceLimit, new Error("SOURCE_LIMIT")) : source;
-    const body = command === "start" ? {} : { session_id, code };
+    const body = command === "start" ? { task: values.task } : { session_id, code };
     const response = await request(values, "/api/" + command, {}, {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
     });
