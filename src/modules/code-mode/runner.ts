@@ -97,14 +97,42 @@ const rpc = vm.newFunction("rpc", request => {
   send(kind.request, boundedString(request, rpcLimit, "RPC_LIMIT"));
   return vm.newString(receive(kind.reply, rpcLimit));
 });
-// Capture intrinsics before user code. The native brand check excludes proxies;
-// never walk an untrusted prototype chain or read accessor descriptors.
+// Capture intrinsics before user code. Only inspect branded errors; even
+// their prototype chains may contain proxies with hostile getPrototypeOf traps.
 const describe = vm.unwrapResult(vm.evalCode(`
   (() => {
     const {isError} = Error;
     const {getOwnPropertyDescriptor, getPrototypeOf, hasOwn, create} = Object;
     const types = [TypeError, ReferenceError, SyntaxError, RangeError, URIError, EvalError, Error]
       .map(t => [t.prototype,t.name]);
+    // QuickJS has no isProxy intrinsic. Record proxies from both creation
+    // paths so subclass detection can stop before crossing a guest trap.
+    const proxies = new WeakSet();
+    const record = WeakSet.prototype.add.bind(proxies);
+    const isProxy = WeakSet.prototype.has.bind(proxies);
+    const {construct,apply} = Reflect;
+    Proxy.revocable = new Proxy(Proxy.revocable, {
+      __proto__: null,
+      apply(target,receiver,args) {
+        const pair = apply(target,receiver,args);
+        record(pair.proxy);
+        return pair;
+      }
+    });
+    globalThis.Proxy = new Proxy(Proxy, {
+      __proto__: null,
+      construct(target,args,newTarget) {
+        const proxy = construct(target,args,newTarget);
+        record(proxy);
+        return proxy;
+      }
+    });
+    function errorName(e) {
+      for (let proto = getPrototypeOf(e); proto && !isProxy(proto); proto = getPrototypeOf(proto)) {
+        for (let i=0; i<types.length; i++) if (types[i][0] === proto) return types[i][1];
+      }
+      return "Error";
+    }
     const slice = Function.prototype.call.bind(String.prototype.slice);
     const string = String, stringify = JSON.stringify;
     function data(e,key,max) {
@@ -114,9 +142,7 @@ const describe = vm.unwrapResult(vm.evalCode(`
     return e => {
       const info = create(null);
       if (isError(e)) {
-        info.name = "Error";
-        const proto = getPrototypeOf(e);
-        for (let i=0; i<types.length; i++) if (types[i][0] === proto) info.name = types[i][1];
+        info.name = errorName(e);
         info.message = data(e,"message",1024);
         info.stack = data(e,"stack",8192);
       } else {
@@ -142,12 +168,13 @@ function scriptError(value: QuickJSHandle): never {
   let frames = "";
   // AsyncFunction inserts two lines before the body. Rebuild frames from
   // coordinates only, never forwarding arbitrary stack text or host paths.
-  const lines = code.split(/\r\n?|\n|\u2028|\u2029/).length;
+  const lines = code.split(/\r\n?|\n|\u2028|\u2029/);
   for (const frame of stack?.split("\n") ?? []) {
     const match = /^    at (?:.* \()?<input>:(\d{1,8}):(\d{1,8})\)?$/.exec(frame);
     if (!match) continue;
     const line = Number(match[1])-2, column = Number(match[2]);
-    if (line < 1 || line > lines || !column) continue;
+    const source = lines[line-1];
+    if (source === undefined || !column || column > Buffer.byteLength(source)+1) continue;
     const location = "    at <input>:" + line + ":" + column + "\n";
     if (frames.length + location.length > 4096) break;
     if (!frames) Object.assign(info,{line,column});

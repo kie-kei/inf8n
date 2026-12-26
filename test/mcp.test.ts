@@ -67,10 +67,17 @@ test("official MCP client discovers exactly two tools and commits and reads thro
   const first = await call("inf8n_start",{task:"review"});
   const run = (session_id:string,code:string,error=false) => call("inf8n_run",{session_id,code},error);
   assert.match((await run(first.session_id,"return sdk.help()")).result,/workspaces/);
-  const diagnostic = await run(first.session_id,'console.log("hidden");\nthrow new Error("oops")',true);
-  assert.equal(diagnostic.name,"Error");
-  assert.equal(diagnostic.line,2);
-  assert.equal(diagnostic.stdout,undefined);
+  for (const [source,name] of [
+    ["const x = ;","SyntaxError"], ["null.x","TypeError"], ["missing","ReferenceError"],
+    ['throw new Error("oops")',"Error"], ['await Promise.reject(new RangeError("bad"))',"RangeError"],
+  ]) {
+    const diagnostic = await run(first.session_id,'console.log("hidden");\n'+source,true);
+    assert.equal(diagnostic.error,"SCRIPT_ERROR");
+    assert.equal(diagnostic.name,name);
+    assert.ok(diagnostic.message);
+    assert.equal(diagnostic.line,2);
+    assert.doesNotMatch(JSON.stringify(diagnostic),/stdout|hidden|eval\.js|bootstrap|\/Users/);
+  }
   const saved = await run(first.session_id,'sdk.write("default","a.md","shared");return sdk.commit("MCP")');
   assert.equal(saved.result.rev,1);
   const next = await call("inf8n_start",{});

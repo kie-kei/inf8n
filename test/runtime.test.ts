@@ -121,6 +121,7 @@ test("script errors report only safe guest diagnostics", async t => {
   const {session_id} = await start();
   for (const [source,name] of [
     ["const x = ;","SyntaxError"], ["missing","ReferenceError"], ["null.x","TypeError"],
+    ['class Custom extends TypeError {}; throw new Custom("bad")',"TypeError"],
     ['throw new Error("boom")',"Error"], ['await Promise.reject(new RangeError("bad"))',"RangeError"],
   ]) {
     const response = await run(session_id, 'console.log("private");\n'+source);
@@ -137,6 +138,15 @@ test("script errors report only safe guest diagnostics", async t => {
     ["new Proxy({}, {getPrototypeOf(){while(true){}}})","[Object]"],
   ]) {
     assert.deepEqual(await (await run(session_id,"throw "+value)).json(),{error:"SCRIPT_ERROR",name:"Thrown",message});
+  }
+  const forged = await (await run(session_id,'const e=new Error(); e.stack="    at <input>:3:999"; throw e')).json();
+  assert.deepEqual(forged,{error:"SCRIPT_ERROR",name:"Error",message:""});
+  for (const proxy of ["new Proxy({},traps)", "Proxy.revocable({},traps).proxy"]) {
+    const body = await (await run(session_id,`
+      const traps = {getPrototypeOf(){while(true){}}};
+      throw Object.setPrototypeOf(new Error("safe"),${proxy});
+    `)).json();
+    assert.equal(body.message,"safe");
   }
   const hostile = await (await run(session_id,`
     const e = new URIError();
@@ -365,7 +375,7 @@ test("deadline also cancels a single delayed SDK request without blocking health
   });
   const session = await start();
   const began = performance.now();
-  const pending = run(session.session_id, "return sdk.workspaces()");
+  const pending = run(session.session_id, 'return sdk.grep("example")');
   await new Promise(resolve => setTimeout(resolve, 300));
   assert.equal((await fetch(server.url + "/health", { signal: AbortSignal.timeout(2000) })).status, 200);
   assert.deepEqual(await (await pending).json(), { error: "TIMEOUT" });

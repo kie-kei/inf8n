@@ -1,5 +1,5 @@
 import { input } from "../../shared/validation.ts";
-import { pattern } from "./glob.ts";
+import { validateSearchText } from "./glob.ts";
 
 const maxBytes = 2048;
 
@@ -28,7 +28,7 @@ export function grep(query: unknown, opts: Record<string,unknown>) {
   input(typeof caseSensitive === "boolean");
   // Only literal characters reach the engine. Unicode simple folding preserves
   // source offsets (lowercasing the entire line can change its length).
-  const literal = pattern(query,256).replace(/[.*+?^${}()|[\]\\]/g,"\\$&");
+  const literal = validateSearchText(query,256).replace(/[.*+?^${}()|[\]\\]/g,"\\$&");
   const needle = new RegExp(literal,caseSensitive ? "u" : "iu");
   const radius = context;
   return function* hits(lines: Iterable<string>, check: () => void) {

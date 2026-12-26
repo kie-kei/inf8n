@@ -110,6 +110,11 @@ test("oversized single tree record returns 413 rather than a non-advancing page"
   assert.equal(response.status,413);
   assert.deepEqual(await response.json(),{error:"OUTPUT_LIMIT"});
   await writer.run('return sdk.tree("default")',"OUTPUT_LIMIT");
+  for (const code of ['return sdk.find("*")','return sdk.grep("body")']) {
+    const result = await api("run","POST",{session_id:writer.session_id,code});
+    assert.equal(result.status,413);
+    assert.deepEqual(await result.json(),{error:"OUTPUT_LIMIT"});
+  }
 });
 
 test("Setext excludes frontmatter, lists and quotes without shifting CRLF section offsets",async t=>{

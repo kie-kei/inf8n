@@ -13,7 +13,7 @@
 | web/ | browser, editor, preferences, transfer, tree-menu, viewer, ui | — |
 | modules/access/ | access, tokens, rules | база |
 | modules/workspace/ | files, revisions, history, staging, commit, status, lines, markdown | access, база |
-| modules/search/ | search | workspace, access, база |
+| modules/search/ | search, glob, grep | workspace, access, база |
 | modules/publications/ | publications | workspace, access, база |
 | modules/code-mode/ | sessions, execution, runner, sdk-worker, manual, protocol | workspace, access, search, publications, база |
 | infrastructure/ | storage, cas, indexing | shared |
@@ -26,8 +26,8 @@
 Пять `index.ts` явно перечисляют именованные экспорты для внешних потребителей:
 
 - **Access** — authenticate, authorize, requireAdmin, adminWrite, workspaceRows, listWorkspaces, createWorkspace, createToken, listTokens, revokeToken, listRules, replaceRules, checkPathPolicy.
-- **Workspace** — readFile, changeFile, tree, versionAuthor, history, revisionDetails, isRevision, readAt, rollback, headRevision, status, diff, commit, navigate, key, editFile, visibleFile, needsOverlay, resetOverlay; типы Entry и Snapshot. Не публиковать внутренние шаги записи ревизии.
-- **Search** — search. Учитывает видимость и несохранённые изменения через Workspace.
+- **Workspace** — readFile, changeFile, tree, versionAuthor, history, revisionDetails, isRevision, readAt, rollback, headRevision, status, diff, commit, navigate, key, editFile, visibleFile, fileLines, needsOverlay, resetOverlay; типы Entry и Snapshot. Не публиковать внутренние шаги записи ревизии.
+- **Search** — search, scan. Учитывает видимость и несохранённые изменения через Workspace.
 - **Publications** — publish, publications, publication, revokePublication.
 - **Code Mode** — codeMode. Не реэкспортировать исполняемые точки входа runner и sdk-worker.
 

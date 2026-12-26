@@ -25,6 +25,12 @@ test("find matches path segments and pages the visible snapshot plus staging",as
   assert.deepEqual(root.items.map((f:{path:string})=>f.path),[".dot","current.md"]);
   assert.deepEqual(nested.items,[{workspace:"default",path:"a/current.md",version:null,author:null,size:2,type:"markdown"}]);
   assert.deepEqual(none.items,[]);
+  const ordered = await (await start()).run(`
+    return [sdk.find("**/current.md"),sdk.grep("x",{glob:"**/current.md"})]
+      .map(page => page.items.map(f => [f.workspace,f.path]));
+  `);
+  const expected = [["default","a/b/current.md"],["hidden","current.md"]];
+  assert.deepEqual(ordered,[expected,expected]);
   await run('sdk.find("")',"INVALID_PARAMETER");
   await run('sdk.find("*",{workspace:"hidden"})',"NOT_FOUND");
 });

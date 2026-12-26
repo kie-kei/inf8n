@@ -1,6 +1,6 @@
 import { input } from "../../shared/validation.ts";
 
-export function pattern(value: unknown, max: number) {
+export function validateSearchText(value: unknown, max: number) {
   input(typeof value === "string" && value.length && value.length <= 2*max &&
     value.isWellFormed() && !value.includes("\0") && [...value].length <= max);
   return value;
@@ -10,7 +10,7 @@ export function pattern(value: unknown, max: number) {
 // bounded by 512 bits, so each path code point takes constant work, with
 // no recursion or retries. **/ can exit only at a segment boundary.
 export function glob(value: unknown) {
-  const segments = pattern(value,512).split("/");
+  const segments = validateSearchText(value,512).split("/");
   const literals = new Map<string,bigint>();
   let bit = 1n, any = 0n, stars = 0n, directories = 0n, tail = 0n;
   for (const [index,segment] of segments.entries()) {
