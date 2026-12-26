@@ -30,7 +30,7 @@ function launch(dataDir: string) {
   throw new ApiError(503, "RUNNER_UNAVAILABLE");
 }
 
-export type Update = { entry: Entry } | { removed: string } | { committed: number } | { reset: number };
+export type Update = { updates: ({ entry: Entry } | { removed: string })[] } | { committed: number } | { reset: number };
 
 interface RpcOwner {
   methods: string[];
@@ -103,8 +103,7 @@ export async function execute(dataDir: string, code: string, signal: AbortSignal
           if (performance.now() >= deadline) throw new ApiError(408, "TIMEOUT");
           if (response.error) throw new ApiError(response.status, response.error, response.details);
           if (response.reset !== undefined) stage({ reset: response.reset });
-          if (response.removed) stage({ removed: response.removed });
-          if (response.entry) stage({ entry: response.entry });
+          if (response.updates) stage({ updates: response.updates });
           if (Buffer.byteLength(response.reply) > rpcLimit) throw new ApiError(413, "RPC_LIMIT");
           child.stdin.write(frame(kind.reply, response.reply));
           continue;

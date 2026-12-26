@@ -3,6 +3,7 @@ import { authorize } from "../access/index.ts";
 import { latestFile } from "./files.ts";
 import { options, page } from "../../shared/pages.ts";
 import { key, type Snapshot } from "./staging.ts";
+import { unifiedDiff } from "./hunks.ts";
 import { fileLines } from "./lines.ts";
 import { ApiError, filePath, input } from "../../shared/validation.ts";
 
@@ -39,29 +40,23 @@ export function status(db: DatabaseSync, snapshot: Snapshot, tokenId: number, op
   return { base_rev: snapshot.baseRev, ...page(items.slice(offset), limit, offset) };
 }
 
-export function diff(db: DatabaseSync, snapshot: Snapshot, tokenId: number, args: unknown[]) {
+export function diff(db: DatabaseSync, snapshot: Snapshot, tokenId: number, args: unknown[], deadline: number) {
   const [workspace, name, opts] = args;
   input(args.length <= 3 && typeof workspace === "string" && typeof name === "string");
   const path = filePath(name);
   const { workspaceId } = authorize(db, tokenId, workspace, "read");
   const entry = snapshot.changes.get(key({workspaceId, path}));
   if (!entry) throw new ApiError(404, "NOT_FOUND");
-  const {limit, offset} = options(opts);
+  const {limit, offset, data} = options(opts, ["context"]);
+  const {context = 3} = data;
+  input(typeof context === "number" && Number.isInteger(context) && context >= 0 && context <= 10);
   const base = latestFile(db, workspaceId, path, snapshot.baseRev);
   const before = base?.hash ? { type: base.type, size: base.size } : null;
   const after = entry.bytes ? { type: entry.type, size: entry.bytes.length } : null;
   if (before?.type === "binary" || after?.type === "binary") return { before, after };
-  const oldLines = fileLines(db, base?.hash ? String(base.hash) : null);
-  const newLines = fileLines(db, entry.bytes);
-  function* changedLines() {
-    try {
-      let skip = offset;
-      for (let line = 1; ; line++) {
-        const a = oldLines.next(), b = newLines.next();
-        if (a.done && b.done) break;
-        if (a.value !== b.value && skip-- <= 0) yield { line, before: a.value ?? null, after: b.value ?? null };
-      }
-    } finally { oldLines.return(); newLines.return(); }
-  }
-  return { before, after, ...page(changedLines(), limit, offset) };
+  const max = 16 * 1024 * 1024;
+  if (Number(before?.size ?? 0) + (after?.size ?? 0) > max) throw new ApiError(413, "DIFF_TOO_LARGE");
+  const oldLines = fileLines(db, base?.hash ? String(base.hash) : null, max);
+  const newLines = fileLines(db, entry.bytes, max);
+  return { before, after, ...unifiedDiff(oldLines, newLines, context, limit, offset, deadline) };
 }

@@ -261,10 +261,17 @@ test("external deadline stops a CPU loop and a continuous RPC loop, next run suc
   const { start, run, server } = await setup(t);
   const a = await start(), b = await start();
   const began = performance.now();
-  const jobs = [run(a.session_id, "while (true) {}"), run(b.session_id, "while (true) sdk.workspaces()")];
+  const jobs = [run(a.session_id, "while (true) {}"), run(b.session_id, `
+    sdk.write("default","slow","a\\n".repeat(2000));sdk.commit("base");
+    sdk.write("default","slow","b\\n".repeat(2000));
+    while (true) sdk.diff("default","slow",{offset:1})
+  `)];
   await new Promise(resolve => setTimeout(resolve, 300));
   assert.equal((await fetch(server.url + "/health", { signal: AbortSignal.timeout(2000) })).status, 200);
-  for (const response of await Promise.all(jobs)) assert.deepEqual(await response.json(), { error: "TIMEOUT" });
+  for (const response of await Promise.all(jobs)) {
+    assert.equal(response.status,408);
+    assert.deepEqual(await response.json(), { error: "TIMEOUT" });
+  }
   const elapsed = performance.now() - began;
   assert.ok(elapsed >= 9500 && elapsed < 14000, "deadline: " + elapsed);
   assert.equal((await run(a.session_id, "return sdk.help()")).status, 200);

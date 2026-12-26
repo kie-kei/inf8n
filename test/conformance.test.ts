@@ -21,6 +21,7 @@ test("optional undefined is omitted across SDK methods; explicit null and bad ar
   const {run} = await start();
   assert.deepEqual(await run(`
     sdk.writeBase64("default","a.md","IyBB",undefined);
+    sdk.edit("default","a.md","A","A",undefined);
     sdk.diff("default","a.md",undefined);
     sdk.diff(undefined); sdk.status(undefined);
     sdk.commit("add");
@@ -33,6 +34,8 @@ test("optional undefined is omitted across SDK methods; explicit null and bad ar
   `),[true,"# A",1]);
   for (const call of ['sdk.help(null)','sdk.read("default","a.md",null)','sdk.read("default",undefined)',
     'sdk.publish("default","a.md",null)','sdk.rollback(0,null)','sdk.rollback(0,{},undefined)',
+    'sdk.edit("default","a.md","A","B",null)','sdk.edit("default","a.md","A","B",{},undefined)',
+    'sdk.move("default","a.md","b",null)','sdk.replaceSection("default","a.md",1,"",undefined)',
     'sdk.discard(undefined)','sdk.write("default","a.md",undefined)']) {
     await run(call,"INVALID_PARAMETER");
   }

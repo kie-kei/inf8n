@@ -21,9 +21,9 @@ test("the manual, help and frozen SDK reflect global grants, not workspace autho
     assert.equal(manual,preview.manual);
     const writable = [agent,admin,publisher].includes(key);
     assert.equal(/write|delete|append/.test(files),writable);
-    for(const method of ["status","diff","discard","refresh","read","write","writeBase64","append","delete","commit","publish","rollback"]) {
+    for(const method of ["status","diff","discard","refresh","read","write","writeBase64","append","delete","edit","replaceSection","move","commit","publish","rollback"]) {
       const expected = method==="rollback" ? key===admin : method==="publish" ? key===admin || key===publisher :
-        ["write","writeBase64","append","delete","commit"].includes(method) ? writable : true;
+        ["write","writeBase64","append","delete","edit","replaceSection","move","commit"].includes(method) ? writable : true;
       assert.equal(names.includes(method),expected,method);
       assert.equal(manual.includes(method),expected,method);
     }
@@ -31,12 +31,23 @@ test("the manual, help and frozen SDK reflect global grants, not workspace autho
     assert.match(await run('return sdk.help("grep")'),/2048/);
     if (key!==admin) await run('sdk.help("rollback")',"INVALID_PARAMETER");
     if (key!==admin && key!==publisher) await run('sdk.help("publish")',"INVALID_PARAMETER");
-    if (!writable) {
+    if (writable) {
+      assert.match(await run('return sdk.help("edit")'),/replaceSection.*move/);
+      assert.match(await run('return sdk.help("commit")'),/context.*hunks/);
+    } else {
+      await run('sdk.help("edit")',"INVALID_PARAMETER");
+      for (const method of ["edit","replaceSection","move"]) {
+        assert.equal((await run("sdk."+method+"()","SCRIPT_ERROR")).name,"TypeError");
+      }
       await run('sdk.help("commit")',"INVALID_PARAMETER");
       assert.equal((await run('sdk.write("default","x","y")',"SCRIPT_ERROR")).name,"TypeError");
     }
     if (key===publisher) {
       await run('sdk.write("default","x","y")',"FORBIDDEN");
+      for (const call of ['sdk.edit(ws,"x","a","b")','sdk.replaceSection(ws,"x",1,"")','sdk.move(ws,"a","b")']) {
+        await run('const ws="default";'+call,"FORBIDDEN");
+        await run('const ws="hidden";'+call,"NOT_FOUND");
+      }
       await run('sdk.publish("default","x")',"FORBIDDEN");
     }
   }
@@ -49,7 +60,7 @@ test("staged text survives runs but is private and discarded on script failure",
   await b.run('return sdk.read("default","a.md")', "NOT_FOUND");
   await a.run('sdk.write("default","a.md","wrong"); throw 42', "SCRIPT_ERROR");
   assert.equal(await a.run('return sdk.read("default","a.md")'), "one");
-  assert.equal((await a.run('return sdk.diff("default","a.md")')).items[0].after, "one");
+  assert.equal((await a.run('return sdk.diff("default","a.md")')).items[0].lines[0], "+one");
   assert.equal((await a.run("return sdk.status()")).items.length, 1);
 });
 
@@ -142,7 +153,8 @@ test("ABA and create-delete conflicts keep the entire attempted commit for paged
   assert.deepEqual(page.items,[failure.conflicts[0]]);
   assert.deepEqual((await a.run('return sdk.status({conflictsOnly:true,limit:1,offset:1})')).items,[failure.conflicts[1]]);
   assert.equal((await a.run("return sdk.status()")).items.length,3);
-  assert.deepEqual((await a.run('return sdk.diff("default","a")')).items,[{line:1,before:"A",after:"mine"}]);
+  assert.deepEqual((await a.run('return sdk.diff("default","a")')).items,[{oldStart:1,oldLines:1,newStart:1,newLines:1,
+    lines:["-A","\\ No newline at end of file","+mine","\\ No newline at end of file"]}]);
   assert.equal(await a.run('return sdk.read("default","z")'),"new");
   assert.equal(await a.run('sdk.discard(); sdk.refresh(); return sdk.read("default","a")'),"A");
 });
@@ -173,18 +185,19 @@ test("staging and commit enforce workspace grants, protected and append-only pat
   assert.equal((await api("files?workspace=default&path=dir/x")).status,404);
 });
 
-test("diff pages by path and changed line, binary diff is metadata only", async t => {
+test("diff pages by path and hunk, binary diff is metadata only", async t => {
   const {start} = await sdkServer(t);
   const a = await start();
-  await a.run('sdk.write("default","a","same\\nold\\nend");sdk.commit("start")');
-  await a.run('sdk.writeBase64("default","z","/w==");sdk.write("default","a","same\\nnew")');
+  await a.run('sdk.write("default","a","same\\nold\\ngap\\nend\\n");sdk.commit("start")');
+  await a.run('sdk.writeBase64("default","z","/w==");sdk.write("default","a","same\\nnew\\ngap\\n")');
   const summary = await a.run('return sdk.diff({limit:1})');
   assert.equal(summary.nextOffset,1);
   assert.equal(summary.items[0].path,"a");
-  const page = await a.run('return sdk.diff("default","a",{limit:1})');
-  assert.deepEqual(page.items,[{line:2,before:"old",after:"new"}]);
+  const page = await a.run('return sdk.diff("default","a",{limit:1,context:0})');
+  assert.deepEqual(page.items,[{oldStart:2,oldLines:1,newStart:2,newLines:1,lines:["-old","+new"]}]);
   assert.equal(page.nextOffset,1);
-  assert.deepEqual((await a.run('return sdk.diff("default","a",{offset:1})')).items,[{line:3,before:"end",after:null}]);
+  assert.deepEqual((await a.run('return sdk.diff("default","a",{offset:1,context:0})')).items,
+    [{oldStart:4,oldLines:1,newStart:3,newLines:0,lines:["-end"]}]);
   const binary = await a.run('return sdk.diff("default","z")');
   assert.deepEqual(binary.after,{type:"binary",size:1});
   assert.equal(binary.before,null);

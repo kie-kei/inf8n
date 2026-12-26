@@ -34,7 +34,7 @@ function frontmatterEnd(lines: Iterable<string>) {
 
 // Scan source lines rather than rendered HTML. Offsets refer to the unmodified
 // UTF-8 bytes, including CRLF and the newline immediately before a sibling.
-function outline(lines: Iterable<string>, skip: number) {
+function outline(lines: Iterable<string>, skip: number, target?: { id: number; start: number }) {
   const headings: Heading[] = [];
   const stack: {heading: Heading; start: number}[] = [];
   let previous: { title: string; start: number; line: number } | undefined;
@@ -83,15 +83,30 @@ function outline(lines: Iterable<string>, skip: number) {
     const level = heading ? heading[1]!.length : underline![1]![0] === "=" ? 1 : 2;
     const {title, start: startOffset, line: id} = heading
       ? { title: heading[2]!.replace(/[ \t]+#+[ \t]*$/, "").trim(), start, line } : candidate!;
-    budget -= 96 + Buffer.byteLength(JSON.stringify(title));
-    if (budget < 0) throw new ApiError(413,"RPC_LIMIT");
     close(level, startOffset);
+    if (target !== undefined) {
+      if (headings.length && !stack.length) break;
+      if (id !== target.id) continue;
+      target.start = startOffset;
+    } else {
+      budget -= 96 + Buffer.byteLength(JSON.stringify(title));
+      if (budget < 0) throw new ApiError(413,"RPC_LIMIT");
+    }
     const item = { id, line:id, level, title, size:0 };
     headings.push(item);
     stack.push({heading:item,start:startOffset});
   }
   close(1, offset - 1);
   return headings;
+}
+
+// For editing, retain only the requested heading, without RPC output limits.
+export function sectionSpan(db: DatabaseSync, bytes: Buffer, id: number) {
+  const lines = () => fileLines(db, bytes, bytes.length);
+  const target = {id, start: 0};
+  const [heading] = outline(lines(), frontmatterEnd(lines()), target);
+  if (!heading) throw new ApiError(404, "NOT_FOUND");
+  return { start: target.start, end: target.start + heading.size };
 }
 
 function range(lines: Iterable<string>, from: number, to = Infinity) {
@@ -107,7 +122,7 @@ function range(lines: Iterable<string>, from: number, to = Infinity) {
   return selected.join("\n");
 }
 
-function isPositiveSafeInteger(value: unknown): value is number {
+export function isPositiveSafeInteger(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 1;
 }
 

@@ -4,7 +4,7 @@ import { authenticate, workspaceRows } from "../access/index.ts";
 import { execute } from "./execution.ts";
 import { sourceLimit } from "../../shared/limits.ts";
 import { ApiError, input, object } from "../../shared/validation.ts";
-import { headRevision, key, type Entry, type Snapshot } from "../workspace/index.ts";
+import { headRevision, key, charge, type Snapshot } from "../workspace/index.ts";
 import { readView } from "../../infrastructure/storage.ts";
 import { registry } from "./manual.ts";
 
@@ -44,10 +44,6 @@ function budget(name: string, fallback: number) {
   const value = Number(process.env[name] ?? fallback);
   if (!Number.isSafeInteger(value) || value < 1) throw new Error("Invalid " + name);
   return value;
-}
-
-function charge(entry?: Entry) {
-  return entry ? 128 + Buffer.byteLength(entry.workspace) + Buffer.byteLength(entry.path) + (entry.bytes?.length ?? 0) : 0;
 }
 
 export function codeMode(db: DatabaseSync, dataDir: string) {
@@ -101,13 +97,15 @@ export function codeMode(db: DatabaseSync, dataDir: string) {
     try {
       const result = await execute(dataDir, code, signal, { methods: [...registry(db,user).routes.keys()], database: db.location(), tokenId: user.id, snapshot, maxBytes },
         update => {
-          if ("entry" in update || "removed" in update) {
-            const id = "entry" in update ? key(update.entry) : update.removed;
-            bytes -= charge(snapshot.changes.get(id));
-            if ("entry" in update) {
-              bytes += charge(update.entry);
-              snapshot.changes.set(id, update.entry);
-            } else snapshot.changes.delete(id);
+          if ("updates" in update) {
+            for (const change of update.updates) {
+              const id = "entry" in change ? key(change.entry) : change.removed;
+              bytes -= charge(snapshot.changes.get(id));
+              if ("entry" in change) {
+                bytes += charge(change.entry);
+                snapshot.changes.set(id, change.entry);
+              } else snapshot.changes.delete(id);
+            }
           } else {
             bytes = 0;
             snapshot.changes.clear();

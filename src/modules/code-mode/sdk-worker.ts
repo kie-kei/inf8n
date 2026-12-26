@@ -4,7 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { parentPort, workerData } from "node:worker_threads";
 import {
   history, isRevision, readAt, revisionDetails, rollback, headRevision,
-  diff, status, commit, editFile, needsOverlay, resetOverlay, tree, navigate,
+  diff, status, commit, editFile, editStaged, needsOverlay, resetOverlay, tree, navigate,
 } from "../workspace/index.ts";
 import { publish } from "../publications/index.ts";
 import { readView } from "../../infrastructure/storage.ts";
@@ -115,7 +115,7 @@ function dispatch(user: ReturnType<typeof authenticate>, method: string, args: u
     return { result: { base_rev: snapshot.baseRev }, reset: snapshot.baseRev };
   }
   if (method === "diff" && args.length >= 2) {
-    return { result: diff(db, snapshot, user.id, args) };
+    return { result: diff(db, snapshot, user.id, args, workerData.deadline) };
   }
   if (method === "status" || method === "diff") {
     input(args.length <= 1);
@@ -146,6 +146,9 @@ function dispatch(user: ReturnType<typeof authenticate>, method: string, args: u
     snapshot.changes.clear();
     resetOverlay(db, snapshot);
     return { result, committed: result.rev };
+  }
+  if (route === "edit") {
+    return editStaged(db, snapshot, user.id, method, args, workerData.maxBytes);
   }
   if (route === "files") {
     return editFile(db, snapshot, user.id, method, args, workerData.maxBytes);

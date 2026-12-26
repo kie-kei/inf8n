@@ -2,7 +2,7 @@
 
 Структура после [#21](https://github.com/kie-kei/inf8n/issues/21) по [ADR 0001](adr/0001-modular-monolith.md). [Исходное поведение и сценарий сравнения](modular-monolith-baseline.md) зафиксированы на `3ed61fb`.
 
-## Расположение 41 исходного файла
+## Расположение 43 исходных файлов
 
 Пути относительно `src/`, расширение `.ts` опущено. Каждый исходный файл указан один раз. В последнем столбце — разрешённые прямые зависимости внутри проекта, кроме собственной группы. Обозначение «база» означает `infrastructure` и `shared`.
 
@@ -12,7 +12,7 @@
 | app/ | http, mcp, client, body, rest-search, reader, render | все пять модулей, web/ui, база |
 | web/ | browser, editor, preferences, transfer, tree-menu, viewer, ui | — |
 | modules/access/ | access, tokens, rules | база |
-| modules/workspace/ | files, revisions, history, staging, commit, status, lines, markdown | access, база |
+| modules/workspace/ | files, revisions, history, staging, editing, commit, status, hunks, lines, markdown | access, база |
 | modules/search/ | search, glob, grep | workspace, access, база |
 | modules/publications/ | publications | workspace, access, база |
 | modules/code-mode/ | sessions, execution, runner, sdk-worker, manual, protocol | workspace, access, search, publications, база |
@@ -26,7 +26,7 @@
 Пять `index.ts` явно перечисляют именованные экспорты для внешних потребителей:
 
 - **Access** — authenticate, authorize, requireAdmin, adminWrite, workspaceRows, listWorkspaces, createWorkspace, createToken, listTokens, revokeToken, listRules, replaceRules, checkPathPolicy.
-- **Workspace** — readFile, changeFile, tree, versionAuthor, history, revisionDetails, isRevision, readAt, rollback, headRevision, status, diff, commit, navigate, key, editFile, visibleFile, fileLines, needsOverlay, resetOverlay; типы Entry и Snapshot. Не публиковать внутренние шаги записи ревизии.
+- **Workspace** — readFile, changeFile, tree, versionAuthor, history, revisionDetails, isRevision, readAt, rollback, headRevision, status, diff, commit, navigate, key, charge, editFile, editStaged, visibleFile, fileLines, needsOverlay, resetOverlay; типы Entry и Snapshot. Не публиковать внутренние шаги записи ревизии.
 - **Search** — search, scan. Учитывает видимость и несохранённые изменения через Workspace.
 - **Publications** — publish, publications, publication, revokePublication.
 - **Code Mode** — codeMode. Не реэкспортировать исполняемые точки входа runner и sdk-worker.

@@ -47,9 +47,27 @@ export function resetOverlay(db: DatabaseSync, snapshot: Snapshot) {
   for (const entry of snapshot.changes.values()) indexEntry(db, entry);
 }
 
+export function charge(entry?: Entry) {
+  return entry ? 128 + Buffer.byteLength(entry.workspace) + Buffer.byteLength(entry.path) + (entry.bytes?.length ?? 0) : 0;
+}
+
 function indexEntry(db: DatabaseSync, entry: Entry) {
   db.prepare("INSERT OR REPLACE INTO staged VALUES (?,?,?,?)")
     .run(entry.workspaceId, entry.path, entry.type, entry.bytes?.length ?? null);
+}
+
+// Keep the worker's byte map and its SQL overlay in lockstep. A deletion
+// only needs a tombstone if the path existed at the session's base revision.
+export function stageEntry(db: DatabaseSync, snapshot: Snapshot, entry: Entry) {
+  const id = key(entry);
+  if (!entry.bytes && !latestFile(db, entry.workspaceId, entry.path, snapshot.baseRev)?.hash) {
+    db.prepare("DELETE FROM staged WHERE workspace_id=? AND path=?").run(entry.workspaceId, entry.path);
+    snapshot.changes.delete(id);
+    return { removed: id };
+  }
+  indexEntry(db, entry);
+  snapshot.changes.set(id, entry);
+  return { entry };
 }
 
 export function needsOverlay(db: DatabaseSync, snapshot: Snapshot) {
@@ -104,11 +122,8 @@ export function editFile(db: DatabaseSync, snapshot: Snapshot, tokenId: number, 
     input(args.length === 2);
     const exists = snapshot.changes.has(id) ? snapshot.changes.get(id)?.bytes : base?.hash;
     if (!exists) throw new ApiError(404, "NOT_FOUND");
-    if (!base?.hash) {
-      db.prepare("DELETE FROM staged WHERE workspace_id=? AND path=?").run(workspaceId,path);
-      snapshot.changes.delete(id);
-      return { removed: id, result: { path, deleted: true } };
-    }
+    const update = stageEntry(db, snapshot, entry);
+    return { updates: [update], result: base?.hash ? { path, type: null, size: null } : { path, deleted: true } };
   } else {
     input(typeof value === "string");
     if (method === "writeBase64") {
@@ -132,7 +147,5 @@ export function editFile(db: DatabaseSync, snapshot: Snapshot, tokenId: number, 
     }
   }
   if (entry.bytes) checkPathConflicts(db, workspaceId, path, "visible_files");
-  indexEntry(db, entry);
-  snapshot.changes.set(id, entry);
-  return { entry, result: { path, type: entry.type, size: entry.bytes?.length ?? null } };
+  return { updates: [stageEntry(db, snapshot, entry)], result: { path, type: entry.type, size: entry.bytes?.length ?? null } };
 }

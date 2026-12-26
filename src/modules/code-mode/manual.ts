@@ -4,7 +4,7 @@ import type { authenticate } from "../access/index.ts";
 const modules = [
   {
     route: "whoami", permission: "read", methods: ["whoami"],
-    summary: "sdk.whoami() returns {name,role}. Compare name with version author.",
+    summary: "sdk.whoami() returns {name,role}. Compare with author.",
     help: "sdk.whoami() returns {name,role} for your token. Names are immutable and unique even after revocation. Возвращает имя и роль токена. Имя неизменно и остаётся занятым после отзыва.",
   },
   {
@@ -48,14 +48,19 @@ const modules = [
     help: "write and writeBase64 stage text and bytes. append preserves type and requires existing text. delete stages removal. All take workspace and path first.",
   },
   {
+    route: "edit", permission: "write", methods: ["edit","replaceSection","move"],
+    summary: "edit(ws,path,old,new,{replaceAll?}), replaceSection(ws,path,id,text), move(ws,from,to).",
+    help: "sdk.edit(ws,path,oldText,newText,{replaceAll?}) replaces one literal match or all non-overlapping matches. sdk.replaceSection(ws,path,headingId,newContent) replaces the Markdown heading and subtree from outline; empty deletes. sdk.move(ws,fromPath,toPath) never overwrites. All preserve type and stage changes.",
+  },
+  {
     route: "session", permission: "read", methods: ["status","diff","discard","refresh"],
-    summary: "Inspect status(opts), diff(opts), diff(ws,path,opts). discard() clears staging; refresh() needs empty staging.",
+    summary: "Inspect status(opts), diff(opts), diff(ws,path,{context,limit,offset}) pages hunks. discard() clears staging; refresh() needs empty staging.",
     help: "",
   },
   {
     route: "commit", permission: "write", methods: ["commit"],
     summary: "sdk.commit(message) saves atomically (8 KiB UTF-8). Errors revert this run to its start or latest successful save. Only OCC_CONFLICT keeps attempted edits: collect status({conflictsOnly:true}) and diff before discard, refresh and retry.",
-    help: "Check status() and diff() before commit(message). Maximum 8192 UTF-8 bytes (MESSAGE_LIMIT). diff(ws,path,{limit,offset}) compares changed lines or binary metadata. OCC_CONFLICT keeps staging. Save your changes, discard(), refresh(), then reapply. Do not retry blindly.",
+    help: "Check status() and diff() after edit, replaceSection or move before commit(message). Maximum 8192 UTF-8 bytes (MESSAGE_LIMIT). diff(ws,path,{limit,offset,context}) returns unified hunks (context 0–10, default 3) or binary metadata. OCC_CONFLICT keeps staging. Save your changes, discard(), refresh(), then reapply. Do not retry blindly.",
   },
   {
     route: "history", permission: "read", methods: ["history","readAt"],

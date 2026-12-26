@@ -12,14 +12,14 @@ function descendantBounds(path: string) {
 }
 
 export function checkPathConflicts(db: DatabaseSync, workspaceId: number, path: string,
-                                   table: "current_files" | "visible_files" = "current_files") {
+                                   table: "current_files" | "visible_files" = "current_files", exclude = "") {
   const parent = db.prepare(`SELECT 1 FROM ${table} WHERE workspace_id = ? AND path = ?`);
   for (let i = path.indexOf("/"); i !== -1; i = path.indexOf("/", i + 1)) {
-    if (parent.get(workspaceId, path.slice(0, i))) throw new ApiError(409, "PATH_CONFLICT");
+    if (path.slice(0, i) !== exclude && parent.get(workspaceId, path.slice(0, i))) throw new ApiError(409, "PATH_CONFLICT");
   }
   const child = db.prepare(`
-    SELECT 1 FROM ${table} WHERE workspace_id = ? AND path >= ? AND path < ? LIMIT 1
-  `).get(workspaceId, ...descendantBounds(path));
+    SELECT 1 FROM ${table} WHERE workspace_id = ? AND path >= ? AND path < ? AND path != ? LIMIT 1
+  `).get(workspaceId, ...descendantBounds(path), exclude);
   if (child) throw new ApiError(409, "PATH_CONFLICT");
 }
 
