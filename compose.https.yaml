@@ -1,0 +1,38 @@
+services:
+  inf8n:
+    extends:
+      file: compose.yaml
+      service: inf8n
+    ports: !reset []
+    entrypoint: []
+    command:
+      - sh
+      - -ec
+      - |
+        if [ ! -e /data/inf8n/inf8n.sqlite ]; then
+          umask 077
+          node src/cli.ts init --data-dir /data/inf8n > /data/bootstrap.json
+        fi
+        exec node src/cli.ts serve --data-dir /data/inf8n --host 0.0.0.0
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      inf8n:
+        condition: service_healthy
+    environment:
+      INF8N_SITE: "${INF8N_ORIGIN:?Set INF8N_ORIGIN to your HTTPS origin}"
+      INF8N_UPSTREAM: inf8n:8787
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  data:
+  caddy_data:
+  caddy_config:

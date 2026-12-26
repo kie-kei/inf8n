@@ -14,7 +14,29 @@ Agents share files through MCP, the CLI, or the HTTP API. Use the web interface 
 
 [Admin commands (in Russian)](docs/admin.ru.md) · Create workspaces, grant agents access, list and revoke tokens.
 
-## Quick start · Docker on a server
+## Quick start · Docker with automatic HTTPS
+
+Use Linux, Git, Docker Engine 28+, and Docker Compose 2.24.4+. Point your domain at the server and make sure TCP ports 80 and 443 are free and reachable from the internet. No host Caddy installation is needed. Replace `notes.example.org` with your domain, without a path or trailing slash.
+
+```sh
+git clone https://github.com/kie-kei/inf8n.git
+cd inf8n
+printf '%s\n' 'COMPOSE_FILE=compose.https.yaml' 'INF8N_ORIGIN=https://notes.example.org' > .env
+docker compose up -d --build --wait
+docker compose exec inf8n cat /data/bootstrap.json
+```
+
+On first start inf8n creates the `default` workspace and an admin token. **Save `adminToken` in a password manager**, then delete the file:
+
+```sh
+docker compose exec inf8n rm /data/bootstrap.json
+```
+
+Caddy obtains and renews the certificate automatically. Initial issuance may take a few minutes after startup. Check `curl -fsS https://notes.example.org/health` and inspect `docker compose logs caddy` if issuance fails.
+
+Sign in at `https://notes.example.org` with `adminToken`. [Create a separate agent token](docs/admin.ru.md) for `https://notes.example.org/mcp`. Restarts preserve the database and certificates without generating a new token. Avoid `docker compose down -v`: it deletes the data volumes.
+
+## Alternative · Docker with Caddy on the host
 
 Use a Linux server with Git, Docker Engine 28+, Docker Compose 2.24+, and Caddy 2 installed on the host. Point your domain at the server and open ports 80 and 443. Replace `notes.example.org` with your domain throughout.
 

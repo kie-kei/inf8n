@@ -14,7 +14,29 @@
 
 [Команды администратора](docs/admin.ru.md) · Создать рабочее пространство, выдать агенту доступ, посмотреть и отозвать токены.
 
-## Быстрый старт · Docker на сервере
+## Быстрый старт · Docker с автоматическим HTTPS
+
+Нужны Linux, Git, Docker Engine 28+ и Docker Compose 2.24.4+. Направьте DNS-записи домена на сервер. Порты TCP 80 и 443 должны быть свободны и доступны из интернета. Устанавливать Caddy на хост не нужно.
+
+```sh
+git clone https://github.com/kie-kei/inf8n.git
+cd inf8n
+printf '%s\n' 'COMPOSE_FILE=compose.https.yaml' 'INF8N_ORIGIN=https://notes.example.org' > .env
+docker compose up -d --build --wait
+docker compose exec inf8n cat /data/bootstrap.json
+```
+
+Замените `notes.example.org` на свой домен без пути и завершающего слеша. При первом запуске inf8n создаст рабочее пространство `default` и токен администратора. **Сохраните `adminToken` в менеджере паролей**, затем удалите файл:
+
+```sh
+docker compose exec inf8n rm /data/bootstrap.json
+```
+
+Caddy сам получает и продлевает сертификат. После запуска выпуск сертификата может занять несколько минут. Проверка: `curl -fsS https://notes.example.org/health`. Если сертификат не выпускается, проверьте `docker compose logs caddy`.
+
+Войдите на `https://notes.example.org` с помощью `adminToken`. Для `https://notes.example.org/mcp` [создайте отдельный токен агента](docs/admin.ru.md). При повторном запуске база и сертификаты сохраняются, токен не создаётся заново. Не выполняйте `docker compose down -v`: команда удалит тома с данными.
+
+## Альтернатива · Docker и Caddy на хосте
 
 Нужны Linux, Git, Docker Engine 28+, Docker Compose 2.24+ и Caddy 2 на хосте. Направьте домен на сервер и откройте порты 80 и 443. В примерах замените `notes.example.org` на свой домен.
 
