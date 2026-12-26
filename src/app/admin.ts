@@ -65,6 +65,7 @@ const commands = new Map([
   ["whoami", "  Show current token ID and role"],
   ["workspace list", page],
   ["workspace create", "NAME"],
+  ["workspace delete", "NAME"],
   ["token list", "  Show active tokens and grants"],
   ["token create", "NAME --role admin|agent|reader [--rw WS] [--ro WS] [--publish WS]\n    Repeat grant flags for multiple workspaces. --publish requires matching --rw."],
   ["token revoke", "ID  Revoke by numeric ID (irreversible)"],
@@ -119,6 +120,7 @@ async function execute(command: string, args: string[]) {
   if (positionals.length > 1) return usage();
   if (command === "login") return login(name);
   if (name && command === "workspace create") return api("workspaces", {}, "POST", { name });
+  if (name && command === "workspace delete") return api("workspaces", { name }, "DELETE");
   if (name && command === "token revoke") return api("tokens", { id: name }, "DELETE");
   if (positionals.length) return usage();
   if (command === "whoami") return api("me");

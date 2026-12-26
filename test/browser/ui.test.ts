@@ -4,6 +4,20 @@ import { test } from "node:test";
 import { sdkServer } from "../sdk-harness.ts";
 import { browserPage, login } from "./browser.ts";
 
+test("admin can delete an empty workspace from the tree menu", async t => {
+  const {api,url,admin} = await sdkServer(t);
+  await api("workspaces","POST",{name:"work"});
+  const page = await browserPage(t);
+  await login(page,url,admin);
+  const spaces = page.getByRole("combobox",{name:"Пространство"});
+  await spaces.selectOption("work");
+  await page.getByRole("button",{name:"Меню дерева"}).click();
+  page.once("dialog", dialog=>dialog.accept());
+  await page.getByRole("button",{name:"Удалить пространство"}).click();
+  await spaces.locator('option[value="work"]').waitFor({state:"detached"});
+  assert.equal(await spaces.inputValue(),"default");
+});
+
 test("token login, workspace switch, nested files, scope and logout", async t => {
   const {start,api,url,admin,agent} = await sdkServer(t);
   await api("workspaces","POST",{name:"work"});

@@ -4,7 +4,37 @@ import { request } from "node:http";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
+import { sdkServer } from "./sdk-harness.ts";
 import { initWithAgent, invokeCli, serve, tempDir } from "./harness.ts";
+
+test("only admins can delete an empty workspace; reuse isolates history, links and grants", async t => {
+  const server = await sdkServer(t);
+  const { api, start, agent } = server;
+  const remove = (token?: string) => api("workspaces?name=default", "DELETE", undefined, token);
+  assert.equal((await remove(agent)).status, 403);
+  assert.equal((await api("workspaces", "DELETE")).status, 400);
+  const { run } = await start();
+  await run('sdk.write("default","nested/doc.md",""); sdk.commit("empty file")');
+  const denied = await remove();
+  assert.equal(denied.status, 409);
+  assert.equal((await denied.json()).error, "WORKSPACE_NOT_EMPTY");
+  const link = await (await api("publish","POST",{workspace:"default",path:"nested/doc.md",rev:1})).json();
+  assert.equal((await fetch(server.url + link.url)).status, 200);
+  await run('sdk.delete("default","nested/doc.md"); sdk.commit("clear")');
+  await run('sdk.write("default","draft","pending")');
+  assert.equal((await remove()).status, 200);
+  assert.equal((await remove()).status, 404);
+  assert.equal((await fetch(server.url + link.url)).status, 404);
+  assert.deepEqual((await (await api("workspaces")).json()).workspaces, []);
+  assert.equal((await api("workspaces","POST",{name:"default"})).status, 201);
+  await run('sdk.commit("stale")', "OCC_CONFLICT");
+  await server.restart();
+  assert.equal((await api("tree?workspace=default","GET",undefined,agent)).status, 404);
+  assert.equal((await api("files?workspace=default&path=nested/doc.md&rev=1")).status, 404);
+  assert.equal((await (await api("revisions/1")).json()).changes[0].workspace, "default");
+  const rollback = await api("rollback","POST",{targetRev:1,expectedHead:2});
+  assert.equal((await rollback.json()).error, "NO_CHANGES");
+});
 
 function checkTokenList(list: { tokens: { id: number; name: string; role: string; grants: unknown[] }[] }, secrets: string[]) {
   for (const secret of secrets) assert.ok(!JSON.stringify(list).includes(secret));

@@ -44,6 +44,7 @@ function browser() {
       }
       const code = (await response.json()).error;
       if (code === "OCC_CONFLICT") throw new Error("Конфликт версий. Скопируйте свои правки и заново откройте документ.");
+      if (code === "WORKSPACE_NOT_EMPTY") throw new Error("Можно удалить только пустое пространство.");
       if (code === "NO_CHANGES") throw new Error("Изменений нет");
       throw new Error(code);
     }
@@ -233,6 +234,13 @@ function browser() {
 
   const decorate = treeMenu(list,{
     writable: ()=>role==="admin" && !!workspace,
+    deleteWorkspace: ()=>perform(()=>navigate(async ()=>{
+      if (!confirm("Удалить пространство «"+workspace+"»? Доступ и публичные ссылки будут отозваны.")) return;
+      await json("workspaces",{name:workspace},{method:"DELETE"});
+      spaces.remove(spaces.selectedIndex);
+      if (spaces.options.length) spaces.selectedIndex = 0;
+      await switchSpace();
+    })),
     create: entries=>perform(async ()=>{
       for (const {path,file} of entries) {
         const write = ()=>create(path,file);

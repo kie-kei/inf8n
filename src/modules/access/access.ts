@@ -79,8 +79,25 @@ export function createWorkspace(db: DatabaseSync, token: string, data: unknown) 
     input(typeof name === "string" && name.length > 0 && name.trim() === name &&
       name.isWellFormed() && name === name.normalize("NFC") && !/[\\/\p{Cc}]/u.test(name) &&
       name !== "." && name !== "..");
-    const result = db.prepare("INSERT INTO workspaces(name) VALUES (?) ON CONFLICT(name) DO NOTHING").run(name);
+    const result = db.prepare("INSERT INTO workspace_records(name) VALUES (?) ON CONFLICT(name) DO NOTHING").run(name);
     if (!result.changes) throw new ApiError(409, "WORKSPACE_EXISTS");
     return { name };
+  });
+}
+
+export function deleteWorkspace(db: DatabaseSync, token: string, name: string | null) {
+  return adminWrite(db, token, () => {
+    input(name);
+    const { workspaceId } = authorize(db, token, name, "write");
+    if (db.prepare("SELECT 1 FROM current_files WHERE workspace_id = ? LIMIT 1").get(workspaceId)) {
+      throw new ApiError(409, "WORKSPACE_NOT_EMPTY");
+    }
+    db.prepare("DELETE FROM workspace_grants WHERE workspace_id = ?").run(workspaceId);
+    db.prepare("DELETE FROM path_rules WHERE workspace_id = ?").run(workspaceId);
+    db.prepare("UPDATE publications SET revoked_at = datetime('now') WHERE workspace_id = ? AND revoked_at IS NULL")
+      .run(workspaceId);
+    // Slash is forbidden in user names. Free the original name without losing history.
+    db.prepare("UPDATE workspace_records SET deleted_name = name, name = '/' || id WHERE id = ?").run(workspaceId);
+    return { name, deleted: true };
   });
 }

@@ -15,7 +15,9 @@ export function changes(db: DatabaseSync, snapshot: Snapshot, tokenId: number) {
     compare(a.workspace,b.workspace) || compare(a.path,b.path));
   return entries.map(entry => {
     const { workspace, path, workspaceId } = entry;
-    authorize(db, tokenId, workspace, "read");
+    if (authorize(db, tokenId, workspace, "read").workspaceId !== workspaceId) {
+      throw new ApiError(409, "OCC_CONFLICT");
+    }
     const base = latestFile(db, workspaceId, path, snapshot.baseRev);
     const head = latestFile(db, workspaceId, path);
     const versions = { workspace, path, baseVersion: Number(base?.version ?? 0),

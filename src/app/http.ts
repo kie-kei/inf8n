@@ -6,7 +6,7 @@ import { pipeline } from "node:stream/promises";
 import { blobDirectory, stageBlob } from "../infrastructure/cas.ts";
 import { changeFile, readFile, tree, history, revisionDetails, rollback } from "../modules/workspace/index.ts";
 import {
-  authenticate, authorize, createWorkspace, listWorkspaces,
+  authenticate, authorize, createWorkspace, deleteWorkspace, listWorkspaces,
   listRules, replaceRules,
   createToken, listTokens, revokeToken,
 } from "../modules/access/index.ts";
@@ -95,7 +95,7 @@ export function createApi(db: DatabaseSync, dataDir: string) {
     }
     const params = parseQuery(query.join("?"));
     if ((route === "/api/publications" || route === "/api/tokens" || route === "/api/rules" || route === "/api/rollback" ||
-        (route === "/api/workspaces" && req.method === "POST")) && user.role !== "admin") {
+        (route === "/api/workspaces" && (req.method === "POST" || req.method === "DELETE"))) && user.role !== "admin") {
       throw new ApiError(403, "FORBIDDEN");
     }
     if (route === "/api/publications") {
@@ -156,6 +156,9 @@ export function createApi(db: DatabaseSync, dataDir: string) {
     }
     if (req.method === "POST" && route === "/api/workspaces") {
       return json(res, 201, createWorkspace(db, token, await readJson(req)));
+    }
+    if (req.method === "DELETE" && route === "/api/workspaces") {
+      return json(res, 200, deleteWorkspace(db, token, params.get("name")));
     }
     const workspace = params.get("workspace") ?? "";
     if (route === "/api/rules") {

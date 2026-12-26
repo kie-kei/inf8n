@@ -52,11 +52,11 @@ export function revisionDetails(db: DatabaseSync, user: Viewer, rev: number, lim
   if (!header) throw new ApiError(404, "NOT_FOUND");
   const admin = user.role === "admin";
   const rows = db.prepare(`
-    SELECT w.name AS workspace, f.path, f.type, f.size, f.kind
-    FROM revision_changes f JOIN workspaces w ON w.id = f.workspace_id
+    SELECT coalesce(w.deleted_name, w.name) AS workspace, f.path, f.type, f.size, f.kind
+    FROM revision_changes f JOIN workspace_records w ON w.id = f.workspace_id
     ${admin ? "" : "JOIN workspace_grants g ON g.workspace_id = w.id AND g.token_id = ?"}
     WHERE f.version = ?
-    ORDER BY w.name, f.path LIMIT ? OFFSET ?
+    ORDER BY workspace, f.path LIMIT ? OFFSET ?
   `).iterate(...(admin ? [] : [user.id]), rev, limit + 1, offset);
   const budget = outputLimit - 256 - Buffer.byteLength(JSON.stringify(header));
   if (budget < 0) throw new ApiError(413,"OUTPUT_LIMIT");
@@ -97,6 +97,7 @@ export function rollback(db: DatabaseSync, token: string | number, data: unknown
     const delta = db.prepare(`
       WITH touched AS (
         SELECT DISTINCT workspace_id, path FROM file_revisions
+        JOIN workspaces ON workspaces.id = workspace_id
         WHERE version > $target AND version < $rev AND ($scope IS NULL OR workspace_id = $scope)
       )
       INSERT INTO file_revisions(workspace_id, path, version, hash, type, size)

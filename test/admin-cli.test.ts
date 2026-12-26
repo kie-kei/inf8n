@@ -42,6 +42,8 @@ test("container admin CLI uses REST, protects credentials and manages grants", a
   assert.ok(Array.isArray(json("history", "--limit", "10").revisions));
   assert.equal(json("token", "revoke", String(issued.id)).revoked, true);
   assert.doesNotMatch(run(["token", "list"]).stdout, /analyst/);
+  assert.deepEqual(json("workspace", "delete", "research"), { name: "research", deleted: true });
+  assert.doesNotMatch(run(["workspace", "list"]).stdout, /research/);
   json("logout");
   assert.equal(run(["whoami"]).status, 1);
 });

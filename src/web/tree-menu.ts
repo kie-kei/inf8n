@@ -2,6 +2,7 @@ export interface Item { path: string; folder: boolean }
 
 export function treeMenu(list: HTMLElement, actions: {
   writable: () => boolean;
+  deleteWorkspace: () => void;
   create: (entries:{path:string; file?:File}[]) => void;
   download: (path:string) => void;
   transfer: (item:Item,destination:string|null) => void;
@@ -51,6 +52,8 @@ export function treeMenu(list: HTMLElement, actions: {
           if (path) actions.transfer(item,path);
         });
         option("Удалить",()=>actions.transfer(item,null));
+      } else {
+        option("Удалить пространство",actions.deleteWorkspace);
       }
     }
     if (!menu.childElementCount) return;

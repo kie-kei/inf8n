@@ -67,6 +67,11 @@ const migrations = [
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       revoked_at TEXT
     ) STRICT;`,
+  // Keep historical foreign keys and never recycle a deleted workspace's ID.
+  `ALTER TABLE workspaces RENAME TO workspace_records;
+    ALTER TABLE workspace_records ADD COLUMN deleted_name TEXT;
+    CREATE VIEW workspaces AS
+      SELECT id, name FROM workspace_records WHERE deleted_name IS NULL;`,
 ];
 
 export function openStorage(dataDir: string, beforeCommit?: (db: DatabaseSync) => void) {
