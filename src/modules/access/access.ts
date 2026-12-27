@@ -26,7 +26,8 @@ export function adminWrite<T>(db: DatabaseSync, token: string, fn: () => T) {
 function workspaceAccess(db: DatabaseSync, token: string | number, workspace: string) {
   const grant = db.prepare(`
     SELECT t.id AS tokenId, w.id AS workspaceId, t.role, g.access,
-      EXISTS(SELECT 1 FROM token_capabilities WHERE token_id=t.id AND workspace_id=w.id AND capability='publish') AS can_publish
+      EXISTS(SELECT 1 FROM token_capabilities WHERE token_id=t.id AND workspace_id=w.id AND capability='publish') AS can_publish,
+      EXISTS(SELECT 1 FROM token_capabilities WHERE token_id=t.id AND workspace_id=w.id AND capability='sdk') AS can_sdk
     FROM active_tokens t
     LEFT JOIN workspaces w ON w.name = ?
     LEFT JOIN workspace_grants g ON g.workspace_id = w.id AND g.token_id = t.id
@@ -40,6 +41,7 @@ function workspaceAccess(db: DatabaseSync, token: string | number, workspace: st
     workspaceId: grant.workspaceId && (admin || grant.access) ? Number(grant.workspaceId) : null,
     admin,
     publish: admin || (agentCanWrite && grant.can_publish === 1),
+    sdk: admin || (agentCanWrite && grant.can_sdk === 1),
     writable: admin || agentCanWrite,
   };
 }
@@ -50,24 +52,32 @@ export function authorize(db: DatabaseSync, token: string | number, workspace: s
   if (!access.workspaceId) throw new ApiError(404, "NOT_FOUND");
   if (action === "publish" && !access.publish) throw new ApiError(403, "FORBIDDEN");
   if (action === "write" && !access.writable) throw new ApiError(403, "FORBIDDEN");
-  return { workspaceId: access.workspaceId, tokenId: access.tokenId, admin: access.admin };
+  return { workspaceId: access.workspaceId, tokenId: access.tokenId, admin: access.admin, sdk: access.sdk };
 }
 
 export function* workspaceRows(db: DatabaseSync, user: ReturnType<typeof authenticate>, limit = -1, offset = 0) {
   const rows = user.role === "admin"
     ? db.prepare(`
-        SELECT name, 'rw' AS access, 1 AS can_publish FROM workspaces
+        SELECT name, 'rw' AS access, 1 AS can_publish, 1 AS can_sdk FROM workspaces
         ORDER BY name LIMIT ? OFFSET ?
       `).iterate(limit, offset)
     : db.prepare(`
-        SELECT w.name, g.access, (g.access='rw' AND EXISTS(
-          SELECT 1 FROM token_capabilities WHERE token_id=g.token_id AND workspace_id=w.id AND capability='publish'
-        )) AS can_publish
+        SELECT w.name, g.access,
+          (g.access='rw' AND EXISTS(
+            SELECT 1 FROM token_capabilities WHERE token_id=g.token_id AND workspace_id=w.id AND capability='publish'
+          )) AS can_publish,
+          (g.access='rw' AND EXISTS(
+            SELECT 1 FROM token_capabilities WHERE token_id=g.token_id AND workspace_id=w.id AND capability='sdk'
+          )) AS can_sdk
         FROM workspace_grants g JOIN workspaces w ON w.id = g.workspace_id
         WHERE g.token_id = ? ORDER BY w.name LIMIT ? OFFSET ?
       `).iterate(user.id, limit, offset);
   for (const row of rows) {
-    yield { name: String(row.name), access: String(row.access), publish: user.role !== "reader" && row.can_publish === 1 };
+    yield {
+      name: String(row.name), access: String(row.access),
+      publish: user.role !== "reader" && row.can_publish === 1,
+      sdk: user.role !== "reader" && row.can_sdk === 1,
+    };
   }
 }
 

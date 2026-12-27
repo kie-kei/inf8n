@@ -343,3 +343,82 @@ test("long workspace names pass through the internal frames and imports stop at 
     const n=sdk.ext.default.m1.default;
     try{void sdk.ext.default.m0}catch{return [n,"blocked"]}`),[16,"blocked"]);
 });
+
+test("workspace sdk grant allows scoped helper authoring, respects path rules and revokes cleanly", async t => {
+  const s = await sdkServer(t);
+  assert.equal((await s.api("workspaces","POST",{name:"other"})).status,201);
+  assert.equal((await s.api("rules?workspace=default","PUT",{
+    rules:[{path:".sdk/locked.js",scope:"exact",mode:"protected"}],
+  })).status,200);
+  const grants = (sdk: boolean) => [
+    {workspace:"default",access:"rw",sdk},
+    {workspace:"other",access:"rw",sdk:false},
+  ];
+  assert.equal((await s.api("tokens?id=2","PUT",{grants:grants(true)})).status,200);
+
+  // REST writes/deletes on granted workspace are trusted and probed; exact .sdk, locked rule and other workspace stay forbidden.
+  const put = (ws: string, path: string, body: string, token = s.agent) => fetch(
+    `${s.url}/api/files?workspace=${ws}&path=${path}`,
+    {method:"PUT",body,headers:{authorization:"Bearer "+token}},
+  );
+  assert.equal((await put("default",".sdk/rest.js","export const v = 1")).status,201);
+  assert.equal((await put("default",".sdk","no")).status,403);
+  assert.equal((await put("default",".sdk/locked.js","no")).status,403);
+  assert.equal((await put("other",".sdk/no.js","no")).status,403);
+  assert.equal((await put("default",".sdk/locked.js","export default 9",s.admin)).status,201);
+  assert.equal((await s.api("files?workspace=default&path=.sdk/rest.js&ifVersion=1","DELETE",undefined,s.agent)).status,200);
+
+  // Code Mode authoring, rename and commit trust and probe helpers on granted workspace only.
+  const a = await s.start(s.agent);
+  assert.deepEqual(a.preview.helpers,[{workspace:"default",name:"locked",exports:["default"],summary:null}]);
+  await a.run('sdk.write("default",".sdk","no")',"FORBIDDEN");
+  await a.run('sdk.write("default",".sdk/locked.js","no")',"FORBIDDEN");
+  await a.run('sdk.write("other",".sdk/no.js","no")',"FORBIDDEN");
+  await a.run(`
+    sdk.write("default",".sdk/tmp.js","export const answer = 41");
+    sdk.edit("default",".sdk/tmp.js","41","42");
+    sdk.move("default",".sdk/tmp.js",".sdk/calc.js");
+    sdk.commit("add calc helper")`);
+  const b = await s.start(s.agent);
+  assert.deepEqual(b.preview.helpers,[
+    {workspace:"default",name:"calc",exports:["answer"],summary:null},
+    {workspace:"default",name:"locked",exports:["default"],summary:null},
+  ]);
+  assert.equal(await b.run("return sdk.ext.default.calc.answer"),42);
+
+  // Removing sdk while keeping rw purges staged .sdk/* drafts immediately and blocks in-flight save/commit.
+  await b.run('sdk.write("default","note.md","keep"); sdk.write("default",".sdk/draft.js","export default 1")');
+  assert.equal((await s.api("tokens?id=2","PUT",{grants:grants(false)})).status,200);
+  assert.deepEqual(await b.run("return sdk.status().items.map(i=>i.path)"),["note.md"]);
+  await b.run('sdk.write("default",".sdk/draft.js","export default 1")',"FORBIDDEN");
+
+  // Re-grant: multi-workspace commit succeeds for default/.sdk/* + other/regular, then test mid-run revoke on save() and commit().
+  assert.equal((await s.api("tokens?id=2","PUT",{grants:grants(true)})).status,200);
+  const c = await s.start(s.agent);
+  await c.run(`
+    sdk.write("default",".sdk/multi.js","export const ok = true");
+    sdk.write("other","regular.md","hi");
+    sdk.commit("multi")`);
+  assert.equal(await (await s.start(s.agent)).run("return sdk.ext.default.multi.ok"),true);
+
+  const race = async (signalPath: string, tail: string, expectedError?: string) => {
+    assert.equal((await s.api("tokens?id=2","PUT",{grants:grants(true)})).status,200);
+    const session = await s.start(s.agent);
+    const pending = session.run(`
+      sdk.write("default",${JSON.stringify(signalPath)},"1"); sdk.commit("signal");
+      sdk.write("default","kept.md","yes");
+      sdk.write("default",".sdk/race.js","export default 2");
+      while (sdk.workspaces().items.find(w=>w.name==="default")?.sdk) {}
+      ${tail}`,expectedError);
+    for (let i=0;i<100;i++) {
+      if ((await s.api("files?workspace=default&path="+signalPath)).ok) break;
+      await sleep(20);
+    }
+    assert.equal((await s.api("tokens?id=2","PUT",{grants:grants(false)})).status,200);
+    await pending;
+    return session;
+  };
+  const saved = await race("signal-save",'return "saved"');
+  assert.deepEqual(await saved.run("return sdk.status().items.map(i=>i.path)"),["kept.md"]);
+  await race("signal-commit",'sdk.commit("race")',"FORBIDDEN");
+});

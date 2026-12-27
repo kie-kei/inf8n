@@ -22,12 +22,13 @@ export function commit(db: DatabaseSync, snapshot: Snapshot, tokenId: number, me
     const user = authenticate(db, tokenId);
     // Check inside the write transaction too: grants can change after RPC dispatch.
     // Deleted workspaces still participate in workspace_replaced conflict reporting.
+    const sdkAllowed = new Set<number>();
     if (user.role !== "admin") {
       const live = db.prepare("SELECT 1 FROM workspaces WHERE id=?");
       const checked = new Set<number>();
       for (const {workspaceId, workspace} of snapshot.changes.values()) {
         if (checked.has(workspaceId)) continue;
-        if (live.get(workspaceId)) authorize(db, tokenId, workspace, "write");
+        if (live.get(workspaceId) && authorize(db, tokenId, workspace, "write").sdk) sdkAllowed.add(workspaceId);
         checked.add(workspaceId);
       }
       if (!db.prepare("SELECT 1 FROM workspace_grants WHERE token_id=? AND access='rw'").get(tokenId))
@@ -51,7 +52,7 @@ export function commit(db: DatabaseSync, snapshot: Snapshot, tokenId: number, me
     if (user.role !== "admin") {
       for (const {workspaceId, path} of entries) {
         const base = latestFile(db, workspaceId, path, snapshot.baseRev);
-        checkPathPolicy(db, workspaceId, path, base?.hash ? "modify" : "create");
+        checkPathPolicy(db, workspaceId, path, base?.hash ? "modify" : "create", sdkAllowed.has(workspaceId));
       }
     }
     const rev = beginRevision(db, tokenId, message);
@@ -66,7 +67,7 @@ export function commit(db: DatabaseSync, snapshot: Snapshot, tokenId: number, me
     // One barrier for the whole revision, even if an interrupted write
     // left a renamed but not yet synced blob which this batch reused.
     syncDirectory(blobs);
-    if (user.role === "admin") trustSavedHelpers(db, rev);
+    if (user.role === "admin" || sdkAllowed.size) trustSavedHelpers(db, rev);
     applyRevision(db, rev);
     for (const entry of snapshot.changes.values()) {
       if (entry.bytes) checkPathConflicts(db, entry.workspaceId, entry.path);

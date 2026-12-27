@@ -49,7 +49,7 @@ test("start fixes HEAD, returns a bounded private preview and unique sessions", 
   assert.equal(empty.base_rev, 0);
   assert.match(empty.session_id, /.+/);
   assert.match(empty.manual, /sdk\.workspaces/);
-  assert.deepEqual(empty.workspaces, [{ name: "default", access: "rw", publish: false }]);
+  assert.deepEqual(empty.workspaces, [{ name: "default", access: "rw", publish: false, sdk: false }]);
   assert.equal(empty.truncated, false);
   assert.equal((await post("workspaces", { name: "secret" }, admin)).status, 201);
   await fetch(server.url + "/api/files?workspace=default&path=a.md", {
@@ -108,7 +108,7 @@ test("synchronous SDK returns copies, paginates with current grants and exposes 
   const owner = await start(admin);
   const page = await run(owner.session_id, "return sdk.workspaces({limit:1})", admin);
   assert.deepEqual((await page.json()).result, {
-    items: [{ name: "closed", access: "rw", publish: true }], truncated: true, nextOffset: 1,
+    items: [{ name: "closed", access: "rw", publish: true, sdk: true }], truncated: true, nextOffset: 1,
   });
   for (const code of ['sdk.help("https://example.invalid")', 'sdk.workspaces({url:"https://example.invalid"})',
                       'sdk.workspaces({limit:501})', 'sdk.workspaces({offset:-1})']) {

@@ -28,7 +28,7 @@ test("grant replacement keeps identity, removes drafts and changes SDK on an ope
   const s = await sdkServer(t);
   const a = await s.start(s.agent);
   const put = (grants: unknown[]) => s.api("tokens?id=2","PUT",{grants});
-  const rw = {workspace:"default",access:"rw",publish:true};
+  const rw = {workspace:"default",access:"rw",publish:true,sdk:false};
   assert.deepEqual(await (await put([rw])).json(),{id:2,name:"agent",role:"agent",grants:[rw]});
   await a.run('sdk.write("default","a.md","secret"); return typeof sdk.publish');
   for (const grants of [[rw,rw],[{...rw,access:"ro"}],[{...rw,workspace:"unknown"}]])

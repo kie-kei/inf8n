@@ -35,13 +35,12 @@ export function replaceRules(db: DatabaseSync, token: string, workspace: string,
   });
 }
 
-function isSystemProtectedPath(path: string) {
-  return path === ".sdk" || path.startsWith(".sdk/");
-}
-
 // A single matching denial wins. Literal segment boundaries, not LIKE patterns.
-export function checkPathPolicy(db: DatabaseSync, workspaceId: number, path: string, operation: "create" | "modify") {
-  if (isSystemProtectedPath(path)) throw new ApiError(403, "FORBIDDEN");
+export function checkPathPolicy(
+  db: DatabaseSync, workspaceId: number, path: string,
+  operation: "create" | "modify", allowSdk = false,
+) {
+  if (path === ".sdk" || (path.startsWith(".sdk/") && !allowSdk)) throw new ApiError(403, "FORBIDDEN");
   const denied = db.prepare(`
     SELECT 1 FROM path_rules
     WHERE workspace_id = ?

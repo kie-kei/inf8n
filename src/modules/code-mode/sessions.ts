@@ -15,7 +15,7 @@ import { registry } from "./manual.ts";
 type Viewer = ReturnType<typeof authenticate>;
 
 function preview(db: DatabaseSync, user: Viewer, session_id: string, base_rev: number) {
-  const workspaces: {name:string;access:string;publish:boolean}[] = [];
+  const workspaces: {name:string;access:string;publish:boolean;sdk:boolean}[] = [];
   const tree: { workspace: string; path: string }[] = [];
   const result = { session_id, base_rev, manual: registry(db,user).manual, workspaces,
     helpers: undefined as PreviewHelper[] | undefined, tree, truncated: false };
@@ -159,10 +159,12 @@ export function codeMode(db: DatabaseSync, dataDir: string, previewTask: boolean
       const insert = db.prepare(`INSERT INTO session_staging(session_id,workspace_id,workspace,path,type,bytes,
         unresolved_conflict,conflict_reason,conflict_base_version) SELECT ?,?,?,?,?,?,?,?,?
         WHERE ? OR NOT EXISTS (SELECT 1 FROM workspaces WHERE id=?)
-          OR EXISTS (SELECT 1 FROM workspace_grants WHERE token_id=? AND workspace_id=? AND access='rw')`);
+          OR (EXISTS (SELECT 1 FROM workspace_grants WHERE token_id=? AND workspace_id=? AND access='rw')
+            AND (NOT (? = '.sdk' OR ? GLOB '.sdk/*')
+              OR EXISTS (SELECT 1 FROM token_capabilities WHERE token_id=? AND workspace_id=? AND capability='sdk')))`);
       for (const e of snapshot.changes.values()) insert.run(session_id, e.workspaceId, e.workspace,
         e.path, e.type, e.bytes, Number(!!e.unresolvedConflict), e.conflictReason ?? null, e.conflictBaseVersion ?? null,
-        Number(user.role === "admin"), e.workspaceId, user.id, e.workspaceId);
+        Number(user.role === "admin"), e.workspaceId, user.id, e.workspaceId, e.path, e.path, user.id, e.workspaceId);
     });
     try {
       const result = await execute(dataDir, code, signal, log, probes.probe, helpers, { sessionId: session_id, ttl, methods: [...registry(db,user).routes.keys()], database: db.location(), tokenId: user.id, snapshot, maxBytes },

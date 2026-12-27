@@ -84,7 +84,7 @@ test("both credentials retain their original grants after restart and rejected i
       });
       assert.equal(response.status, 200);
       assert.deepEqual(await response.json(), {
-        workspaces: [{ name: "default", access: "rw", publish }],
+        workspaces: [{ name: "default", access: "rw", publish, sdk: publish }],
         truncated: false, nextOffset: null,
       });
     }

@@ -34,17 +34,17 @@ test("container admin CLI uses REST, protects credentials and manages grants", a
   json("workspace", "create", "research");
   assert.match(run(["workspace", "list"]).stdout, /name: research/);
   assert.match(run(["workspace", "create", "research"]).stderr, /WORKSPACE_EXISTS/);
-  const issued = json("token", "create", "analyst", "--role", "agent", "--rw", "research", "--publish", "research", "--ro", "default");
+  const issued = json("token", "create", "analyst", "--role", "agent", "--rw", "research", "--publish", "research", "--sdk", "research", "--ro", "default");
   const list = run(["token", "list"]);
-  assert.match(list.stdout, /default:ro, research:rw\+publish/);
+  assert.match(list.stdout, /default:ro, research:rw\+publish\+sdk/);
   assert.ok(!list.stdout.includes(issued.token));
   assert.deepEqual(json("tree", "research").files, []);
   assert.ok(Array.isArray(json("history", "--limit", "10").revisions));
   const id = String(issued.id);
-  for (const flags of [[],["--publish","research"],["--clear","--ro","default"]])
+  for (const flags of [[],["--publish","research"],["--sdk","research"],["--clear","--ro","default"]])
     assert.notEqual(run(["token","update",id,...flags]).status,0);
   assert.match(run(["token","update",id,"--clear"]).stdout,/name: analyst[\s\S]*grants: —/);
-  assert.match(run(["token","update",id,"--rw","default","--publish","default"]).stdout,/default:rw\+publish/);
+  assert.match(run(["token","update",id,"--rw","default","--publish","default","--sdk","default"]).stdout,/default:rw\+publish\+sdk/);
   assert.match(run(["audit","--event","token_update","--limit","1"]).stdout,/targetName.*analyst[\s\S]*More: --offset 1/);
   assert.equal(json("audit","--event","token_update","--status","ok").events.length,2);
   assert.equal(json("token", "revoke", String(issued.id)).revoked, true);

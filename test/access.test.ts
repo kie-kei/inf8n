@@ -73,11 +73,11 @@ test("only admins create workspaces; pagination counts visible workspaces only",
   const page = (token: string, offset: number) =>
     api(token, "workspaces?limit=1&offset=" + offset).then(r => r.json());
   assert.deepEqual(await page(agent, 0), {
-    workspaces: [{ name: "default", access: "rw", publish: false }],
+    workspaces: [{ name: "default", access: "rw", publish: false, sdk: false }],
     truncated: false, nextOffset: null,
   });
   assert.deepEqual(await page(admin, 1), {
-    workspaces: [{ name: "default", access: "rw", publish: true }],
+    workspaces: [{ name: "default", access: "rw", publish: true, sdk: true }],
     truncated: true, nextOffset: 2,
   });
   assert.equal((await page(admin, 2)).workspaces[0].name, "личное");
@@ -149,22 +149,24 @@ test("token grants are atomic, deny by default and separate publish from write",
   assert.equal((await api(agent, "tokens")).status, 403);
   assert.equal((await api(agent, "tokens", "POST", { name: "other", role: "admin" })).status, 403);
   for (const bad of [
-    issue("reader", [grant]), issue("admin", [grant]), issue("owner", []),
+    issue("reader", [grant]), issue("reader", [{ ...grant, access: "ro", sdk: true }]), issue("admin", [grant]), issue("owner", []),
     issue("agent", [grant, grant]), issue("agent", [{ ...grant, access: "ro", publish: true }]),
-    issue("agent", [{ ...grant, publish: "false" }]), issue("agent", [grant, { ...grant, workspace: "unknown" }]),
+    issue("agent", [{ ...grant, access: "ro", sdk: true }]), issue("agent", [{ ...grant, access: "none", sdk: true }]),
+    issue("agent", [{ ...grant, publish: "false" }]), issue("agent", [{ ...grant, sdk: "false" }]),
+    issue("agent", [grant, { ...grant, workspace: "unknown" }]),
   ]) {
     assert.equal((await bad).status, 400);
   }
   assert.equal((await (await api(admin, "tokens")).json()).tokens.length, 2);
   await api(admin, "workspaces", "POST", { name: "work" });
   await api(admin, "workspaces", "POST", { name: "hidden" });
-  const grants = [{ ...grant, publish: true }, { workspace: "work", access: "ro" }];
+  const grants = [{ ...grant, publish: true, sdk: true }, { workspace: "work", access: "ro" }];
   const created = await issue("agent", [...grants, { workspace: "hidden", access: "none" }]);
   assert.equal(created.status, 201);
   const { id, token } = await created.json();
   assert.ok(token);
   assert.deepEqual((await (await api(token, "workspaces")).json()).workspaces, [
-    { name: "default", access: "rw", publish: true }, { name: "work", access: "ro", publish: false },
+    { name: "default", access: "rw", publish: true, sdk: true }, { name: "work", access: "ro", publish: false, sdk: false },
   ]);
   assert.equal((await api(token, "files?workspace=work&path=x", "PUT", "no")).status, 403);
   assert.equal((await api(token, "files?workspace=default&path=x", "PUT", "ok")).status, 201);
@@ -172,7 +174,7 @@ test("token grants are atomic, deny by default and separate publish from write",
   const list = await (await api(admin, "tokens")).json();
   const entries = checkTokenList(list, [admin, agent, token]);
   assert.deepEqual(entries.find(entry => entry.id === id), {
-    id, name: "test-agent", role: "agent", grants: [grants[0], { ...grants[1], publish: false }],
+    id, name: "test-agent", role: "agent", grants: [grants[0], { ...grants[1], publish: false, sdk: false }],
   });
   const reader = await (await issue("reader", [{ ...grant, access: "ro" }])).json();
   assert.equal((await api(reader.token, "files?workspace=default&path=x")).status, 200);

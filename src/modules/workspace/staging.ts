@@ -104,7 +104,7 @@ export function editFile(db: DatabaseSync, snapshot: Snapshot, tokenId: number, 
   input(typeof workspace === "string" && typeof name === "string");
   const path = filePath(name);
   const reading = method === "read" || method === "readBase64";
-  const { workspaceId, admin } = authorize(db, tokenId, workspace, reading ? "read" : "write");
+  const { workspaceId, admin, sdk } = authorize(db, tokenId, workspace, reading ? "read" : "write");
   if (reading) {
     if (method === "read" && args.length === 3) {
       if (value !== undefined) object(value, []);
@@ -120,7 +120,7 @@ export function editFile(db: DatabaseSync, snapshot: Snapshot, tokenId: number, 
   const id = key({workspaceId, path});
   const base = latestFile(db, workspaceId, path, snapshot.baseRev);
   const creating = !base?.hash && !snapshot.changes.has(id) && (method === "write" || method === "writeBase64");
-  if (!admin) checkPathPolicy(db, workspaceId, path, creating ? "create" : "modify");
+  if (!admin) checkPathPolicy(db, workspaceId, path, creating ? "create" : "modify", sdk);
   const entry: Entry = { workspaceId, workspace, path, bytes: null, type: null };
   if (method === "delete") {
     input(args.length === 2);

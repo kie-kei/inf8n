@@ -140,7 +140,7 @@ After a lost response, retry `sdk.commit(message, {idempotencyKey})` or `sdk.pub
 
 An admin can save an ES module as `.sdk/greet.js` in a workspace, for example `export default name => "Hello, " + name`. In a new session, call `return sdk.ext.default.greet.default("Sam")` for the `default` workspace. Helpers load on first access with the caller’s permissions. They use committed sources at the start of the run, never drafts. See `start.helpers` and `sdk.help("ext")`.
 
-Only admins may change `.sdk` or its descendants. On upgrade, existing helpers and dependencies remain untrusted until an admin reviews and saves them again. Rollback restores the target version’s trust, even if the bytes match.
+Only admins or agents with the per-workspace `sdk` grant (`rw` + `--sdk WS` / `"sdk": true`) may change `.sdk/...` files. Grant `sdk` only to trusted agents, since helpers run with the caller’s permissions. On upgrade, existing helpers and dependencies remain untrusted until reviewed and saved again. Rollback restores the target version’s trust, even if the bytes match.
 
 `INF8N_MAX_CONCURRENT_RUNS` limits simultaneous runs (1–64, default 2). Compose uses 2 for a 768 MiB container. Check memory headroom before raising it.
 

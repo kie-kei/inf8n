@@ -53,14 +53,14 @@ function replaceSection(db: DatabaseSync, source: Buffer, id: number, value: str
   return Buffer.concat([source.subarray(0, start), replacement ?? Buffer.from(value), source.subarray(end)]);
 }
 
-function move(db: DatabaseSync, snapshot: Snapshot, entry: Entry, to: string, admin: boolean, maxBytes: number) {
+function move(db: DatabaseSync, snapshot: Snapshot, entry: Entry, to: string, admin: boolean, sdk: boolean, maxBytes: number) {
   const {workspaceId, path} = entry;
   input(path !== to);
   const target = snapshot.changes.get(key({workspaceId,path:to}));
   if (snapshot.changes.get(key(entry))?.unresolvedConflict || (target?.unresolvedConflict && !target.bytes))
     throw new ApiError(409,"OCC_CONFLICT");
   const base = latestFile(db, workspaceId, to, snapshot.baseRev);
-  if (!admin) checkPathPolicy(db, workspaceId, to, base?.hash ? "modify" : "create");
+  if (!admin) checkPathPolicy(db, workspaceId, to, base?.hash ? "modify" : "create", sdk);
   const {type, bytes} = content(db, snapshot, workspaceId, path, maxBytes, "STAGING_LIMIT");
   if (visibleFile(db, snapshot, workspaceId, to)) throw new ApiError(409, "PATH_CONFLICT");
   checkPathConflicts(db, workspaceId, to, "visible_files", path);
@@ -74,13 +74,13 @@ export function editStaged(db: DatabaseSync, snapshot: Snapshot, tokenId: number
   const [workspace, name] = args;
   input(typeof workspace === "string" && typeof name === "string");
   const path = filePath(name);
-  const {workspaceId, admin} = authorize(db, tokenId, workspace, "write");
-  if (!admin) checkPathPolicy(db, workspaceId, path, "modify");
+  const {workspaceId, admin, sdk} = authorize(db, tokenId, workspace, "write");
+  if (!admin) checkPathPolicy(db, workspaceId, path, "modify", sdk);
   const entry: Entry = {workspace, workspaceId, path, type: null, bytes: null};
   if (method === "move") {
     const [,, to] = args;
     input(args.length === 3 && typeof to === "string");
-    return move(db, snapshot, entry, filePath(to), admin, maxBytes);
+    return move(db, snapshot, entry, filePath(to), admin, sdk, maxBytes);
   }
   const [,, target, value, opts = {}] = args;
   input(args.length === 4 || (method === "edit" && args.length === 5));

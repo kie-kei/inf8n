@@ -96,10 +96,10 @@ interface FileChange {
 export function changeFile(db: DatabaseSync, change: FileChange) {
   const { token, workspace, path, expected, blob, contentType } = change;
   return transaction(db, () => {
-    const { workspaceId, tokenId, admin } = authorize(db, token, workspace, "write");
+    const { workspaceId, tokenId, admin, sdk } = authorize(db, token, workspace, "write");
     const latest = latestFile(db, workspaceId, path);
     const exists = latest?.hash != null;
-    if (!admin) checkPathPolicy(db, workspaceId, path, !exists && blob ? "create" : "modify");
+    if (!admin) checkPathPolicy(db, workspaceId, path, !exists && blob ? "create" : "modify", sdk);
     const matches = expected === undefined ? !exists : expected === (latest?.version ?? 0);
     if (!matches || (!blob && !exists)) throw new ApiError(409, "OCC_CONFLICT");
 
@@ -111,7 +111,7 @@ export function changeFile(db: DatabaseSync, change: FileChange) {
       INSERT INTO file_revisions(workspace_id, path, version, hash, type, size)
       VALUES (?, ?, ?, ?, ?, ?)
     `).run(workspaceId, path, version, blob?.hash ?? null, type, blob?.size ?? null);
-    if (admin && path.startsWith(".sdk/")) trustSavedHelpers(db, version);
+    if ((admin || sdk) && path.startsWith(".sdk/")) trustSavedHelpers(db, version);
     applyRevision(db, version);
     const metadata = blob ? { path, version, type, size: blob.size } : { path, version, deleted: true };
     return { workspaceId, created: !exists, metadata };

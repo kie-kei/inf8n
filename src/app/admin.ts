@@ -67,8 +67,8 @@ const commands = new Map([
   ["workspace create", "NAME"],
   ["workspace delete", "NAME"],
   ["token list", "  Show active tokens and grants"],
-  ["token create", "NAME --role admin|agent|reader [--rw WS] [--ro WS] [--publish WS]\n    Repeat grant flags for multiple workspaces. --publish requires matching --rw."],
-  ["token update", "ID (--clear | [--rw WS] [--ro WS] [--publish WS])  Replace all grants"],
+  ["token create", "NAME --role admin|agent|reader [--rw WS] [--ro WS] [--publish WS] [--sdk WS]\n    Repeat grant flags for multiple workspaces. --publish and --sdk require matching --rw."],
+  ["token update", "ID (--clear | [--rw WS] [--ro WS] [--publish WS] [--sdk WS])  Replace all grants"],
   ["audit", "[--event EVENT] [--token ID] [--session ID] [--status STATUS] [--since MS] [--limit N] [--offset N]"],
   ["token revoke", "ID  Revoke by numeric ID (irreversible)"],
   ["tree", `WORKSPACE ${page}`],
@@ -105,13 +105,13 @@ async function execute(command: string, args: string[]) {
   }
   if (command === "token create" || command === "token update") {
     const { positionals, values } = parseArgs({ args, allowPositionals: true, options: {
-      role: str, clear: {type:"boolean"}, rw: many, ro: many, publish: many,
+      role: str, clear: {type:"boolean"}, rw: many, ro: many, publish: many, sdk: many,
     } });
     const [name] = positionals;
-    const { role, rw = [], ro = [], publish = [] } = values;
-    if (!name || positionals.length !== 1 || publish.some(ws => !rw.includes(ws))) return usage();
+    const { role, rw = [], ro = [], publish = [], sdk = [] } = values;
+    if (!name || positionals.length !== 1 || publish.some(ws => !rw.includes(ws)) || sdk.some(ws => !rw.includes(ws))) return usage();
     const grants = [
-      ...rw.map(workspace => ({ workspace, access: "rw", publish: publish.includes(workspace) })),
+      ...rw.map(workspace => ({ workspace, access: "rw", publish: publish.includes(workspace), sdk: sdk.includes(workspace) })),
       ...ro.map(workspace => ({ workspace, access: "ro" })),
     ];
     if (command === "token update") {
@@ -152,7 +152,7 @@ function format(data: Record<string, unknown>): string {
   function value(item: unknown): string {
     if (Array.isArray(item)) return item.map(value).join(", ") || "—";
     if (item && typeof item === "object") {
-      if ("workspace" in item && "access" in item) return `${value(item.workspace)}:${value(item.access)}${"publish" in item && item.publish ? "+publish" : ""}`;
+      if ("workspace" in item && "access" in item) return `${value(item.workspace)}:${value(item.access)}${"publish" in item && item.publish ? "+publish" : ""}${"sdk" in item && item.sdk ? "+sdk" : ""}`;
       return Object.entries(item).map(([k, v]) => `${k}: ${["methods","rpcErrors","reads","details"].includes(k) ? JSON.stringify(v) : value(v)}`).join("  ");
     }
     return String(item).replace(/\p{Cc}/gu, "?");

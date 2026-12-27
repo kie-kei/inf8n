@@ -178,6 +178,16 @@ const migrations = [
     exports_json TEXT, summary TEXT, error TEXT,
     PRIMARY KEY (hash, type, deps_hash)
   ) STRICT;`,
+  `CREATE TABLE token_capabilities_new (
+    token_id INTEGER NOT NULL REFERENCES tokens(id) ON DELETE CASCADE,
+    workspace_id INTEGER NOT NULL REFERENCES workspace_records(id),
+    capability TEXT NOT NULL CHECK (capability IN ('publish', 'sdk')),
+    PRIMARY KEY (token_id, workspace_id, capability)
+  ) STRICT;
+  INSERT INTO token_capabilities_new(token_id, workspace_id, capability)
+    SELECT token_id, workspace_id, capability FROM token_capabilities;
+  DROP TABLE token_capabilities;
+  ALTER TABLE token_capabilities_new RENAME TO token_capabilities;`,
 ];
 export const currentSchemaVersion = migrations.length + 1;
 
