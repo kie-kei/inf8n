@@ -72,7 +72,45 @@ const migrations = [
     ALTER TABLE workspace_records ADD COLUMN deleted_name TEXT;
     CREATE VIEW workspaces AS
       SELECT id, name FROM workspace_records WHERE deleted_name IS NULL;`,
+  `CREATE TABLE sessions (
+      id TEXT PRIMARY KEY,
+      token_id INTEGER NOT NULL REFERENCES tokens(id),
+      base_rev INTEGER NOT NULL,
+      task TEXT,
+      expires_at INTEGER NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    ) STRICT;
+    CREATE INDEX sessions_by_token ON sessions(token_id);
+    CREATE INDEX sessions_by_expires ON sessions(expires_at);
+
+    CREATE TABLE session_staging (
+      session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+      workspace_id INTEGER NOT NULL REFERENCES workspace_records(id),
+      workspace TEXT NOT NULL,
+      path TEXT NOT NULL,
+      type TEXT,
+      bytes BLOB,
+      unresolved_conflict INTEGER NOT NULL DEFAULT 0 CHECK (unresolved_conflict IN (0, 1)),
+      conflict_reason TEXT CHECK (
+        conflict_reason IS NULL OR conflict_reason IN ('modified', 'deleted', 'recreated', 'path_conflict', 'workspace_replaced')
+      ),
+      conflict_base_version INTEGER,
+      PRIMARY KEY (session_id, workspace_id, path)
+    ) STRICT;
+
+    CREATE TABLE idempotency_keys (
+      token_id INTEGER NOT NULL REFERENCES tokens(id),
+      operation TEXT NOT NULL CHECK (operation IN ('commit', 'publish')),
+      key TEXT NOT NULL,
+      request_hash TEXT NOT NULL,
+      message_hash TEXT,
+      response_json TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (token_id, operation, key)
+    ) STRICT;
+    CREATE INDEX idempotency_by_created ON idempotency_keys(created_at);`,
 ];
+export const currentSchemaVersion = migrations.length + 1;
 
 export function openStorage(dataDir: string, beforeCommit?: (db: DatabaseSync) => void) {
   const path = join(dataDir, databaseName);
@@ -82,7 +120,7 @@ export function openStorage(dataDir: string, beforeCommit?: (db: DatabaseSync) =
     db.exec("PRAGMA synchronous = FULL");
     transaction(db, () => {
       const version = Number(db.prepare("PRAGMA user_version").get()?.user_version);
-      if (version < 1 || version > migrations.length + 1) {
+      if (version < 1 || version > currentSchemaVersion) {
         throw new Error("Data directory not initialized or schema unsupported");
       }
       for (const migration of migrations.slice(version - 1)) {
@@ -91,7 +129,7 @@ export function openStorage(dataDir: string, beforeCommit?: (db: DatabaseSync) =
       }
       // A rejected local admin command must also roll back pending migrations.
       beforeCommit?.(db);
-      if (version <= migrations.length) db.exec(`PRAGMA user_version = ${migrations.length + 1}`);
+      if (version <= migrations.length) db.exec(`PRAGMA user_version = ${currentSchemaVersion}`);
     });
     return db;
   } catch (error) {

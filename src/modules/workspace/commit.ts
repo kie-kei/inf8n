@@ -1,31 +1,44 @@
 import type { DatabaseSync } from "node:sqlite";
 import { blobsFor, storeBytes, syncDirectory } from "../../infrastructure/cas.ts";
-import { authorize, checkPathPolicy } from "../access/index.ts";
+import { authenticate, authorize, checkPathPolicy } from "../access/index.ts";
 import { checkPathConflicts, latestFile } from "./files.ts";
-import { changes } from "./status.ts";
-import { page } from "../../shared/pages.ts";
+import { changes, conflictPage } from "./status.ts";
+import { receipt, sha256 } from "../../infrastructure/idempotency.ts";
 import { transaction } from "../../infrastructure/storage.ts";
 import { applyRevision, beginRevision } from "./revisions.ts";
 import type { Snapshot } from "./staging.ts";
 import { ApiError, input } from "../../shared/validation.ts";
 
+function rejectConflicts(conflicts: unknown[]): never {
+  throw new ApiError(409, "OCC_CONFLICT", conflictPage(conflicts));
+}
+
 export function commit(db: DatabaseSync, snapshot: Snapshot, tokenId: number, message: unknown,
-                       beforeCommit: () => void) {
+                       beforeCommit: (rev: number) => void, idempotencyKey?: unknown) {
   input(typeof message === "string" && message.trim() && message.isWellFormed() && !message.includes("\0"));
   if (Buffer.byteLength(message) > 8192) throw new ApiError(413,"MESSAGE_LIMIT");
-  if (!snapshot.changes.size) throw new ApiError(409, "NO_CHANGES");
   return transaction(db, () => {
-    const entries = snapshot.changes.values();
+    authenticate(db, tokenId);
+    const conflicts = changes(db, snapshot, tokenId).filter(c => c.conflict).map(c => c.versions);
+    if (conflicts.some(c => c.unresolvedConflict)) rejectConflicts(conflicts);
+    const ticket = receipt(db, tokenId, "commit", idempotencyKey);
+    const entries = [...snapshot.changes.values()];
+    const messageHash = sha256(message);
+    const hash = ticket && entries.length ? sha256(JSON.stringify(["commit", message, entries
+      .sort((a,b) => a.workspaceId - b.workspaceId || Buffer.compare(Buffer.from(a.path),Buffer.from(b.path)))
+      .map(e => [e.workspaceId,e.path,e.type,e.bytes ? sha256(e.bytes) : null])])) : null;
+    if (ticket?.existing) {
+      for (const entry of entries) authorize(db, tokenId, entry.workspace, "write");
+      const stored = ticket.replay(hash, messageHash);
+      beforeCommit(Math.max(snapshot.baseRev, stored.rev));
+      return stored;
+    }
+    if (!entries.length) throw new ApiError(409, "NO_CHANGES");
+    if (conflicts.length) rejectConflicts(conflicts);
     for (const entry of entries) {
       const { workspaceId, admin } = authorize(db, tokenId, entry.workspace, "write");
       const base = latestFile(db, workspaceId, entry.path, snapshot.baseRev);
       if (!admin) checkPathPolicy(db, workspaceId, entry.path, base?.hash ? "modify" : "create");
-    }
-    const conflicts = changes(db, snapshot, tokenId).filter(c => c.conflict).map(c => c.versions);
-    if (conflicts.length) {
-      const first = Buffer.byteLength(JSON.stringify(conflicts[0])) + 1 > 1024 * 1024 - 256
-        ? { items: [], truncated: true } : page(conflicts, 50, 0);
-      throw new ApiError(409, "OCC_CONFLICT", { conflicts: first.items, truncated: first.truncated });
     }
     const rev = beginRevision(db, tokenId, message);
     const insert = db.prepare(`
@@ -43,7 +56,9 @@ export function commit(db: DatabaseSync, snapshot: Snapshot, tokenId: number, me
     for (const entry of snapshot.changes.values()) {
       if (entry.bytes) checkPathConflicts(db, entry.workspaceId, entry.path);
     }
-    beforeCommit();
-    return { rev, changed: snapshot.changes.size };
+    const result = { rev, changed: entries.length };
+    if (hash) ticket?.save(result, hash, messageHash);
+    beforeCommit(rev);
+    return result;
   });
 }

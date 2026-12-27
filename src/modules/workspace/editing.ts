@@ -56,6 +56,9 @@ function replaceSection(db: DatabaseSync, source: Buffer, id: number, value: str
 function move(db: DatabaseSync, snapshot: Snapshot, entry: Entry, to: string, admin: boolean, maxBytes: number) {
   const {workspaceId, path} = entry;
   input(path !== to);
+  const target = snapshot.changes.get(key({workspaceId,path:to}));
+  if (snapshot.changes.get(key(entry))?.unresolvedConflict || (target?.unresolvedConflict && !target.bytes))
+    throw new ApiError(409,"OCC_CONFLICT");
   const base = latestFile(db, workspaceId, to, snapshot.baseRev);
   if (!admin) checkPathPolicy(db, workspaceId, to, base?.hash ? "modify" : "create");
   const {type, bytes} = content(db, snapshot, workspaceId, path, maxBytes, "STAGING_LIMIT");
@@ -110,6 +113,7 @@ export function editStaged(db: DatabaseSync, snapshot: Snapshot, tokenId: number
     result = {path, type, size: bytes.length};
   }
   if (bytes === source) return {result};
+  checkPathConflicts(db, workspaceId, path, "visible_files");
   entry.type = type;
   entry.bytes = bytes;
   return {updates: [stageEntry(db, snapshot, entry)], result};

@@ -87,8 +87,13 @@ test("rollback checks admin and global base, preserves other workspaces and chec
   assert.equal((await owner.run("return sdk.history()")).headRev,4);
 });
 
-test("after restart expired sessions lose staging, committed data, FTS and history survive", async t => {
-  const {start,restart} = await sdkServer(t);
+test("after restart live sessions retain private staging, committed data, FTS and history survive", async t => {
+  const clock = join(tempDir(t),"clock");
+  writeFileSync(clock,"0");
+  const preload = `import { readFileSync } from "node:fs";
+    const now = Date.now;
+    Date.now = () => now() + Number(readFileSync(${JSON.stringify(clock)}, "utf8"));`;
+  const {start,restart} = await sdkServer(t, {NODE_OPTIONS:"--import=data:text/javascript,"+encodeURIComponent(preload)});
   const old = await start();
   await old.run(`
     sdk.write("default","a.md","confirmed");sdk.commit("checkpoint");
@@ -98,7 +103,7 @@ test("after restart expired sessions lose staging, committed data, FTS and histo
   `);
   assert.equal((await old.run('return sdk.search("draft")')).items.length,2);
   await restart();
-  await old.run("return 1","SESSION_EXPIRED");
+  assert.equal((await old.run('return sdk.search("draft")')).items.length,2);
   const fresh = await start();
   assert.equal(fresh.base_rev,3);
   assert.deepEqual(await fresh.run(`
@@ -107,6 +112,10 @@ test("after restart expired sessions lose staging, committed data, FTS and histo
       sdk.readAt("default","a.md",2),sdk.readAt("default","a.md",3),sdk.search("changed").items.length]
   `),[[3,2,1],"confirmed",[],1,0,1,"changed","confirmed",0]);
   await fresh.run('sdk.read("default","b.md")',"NOT_FOUND");
+  writeFileSync(clock,String(86400_000));
+  await restart();
+  await old.run("return 1","SESSION_EXPIRED");
+  assert.equal(await (await start()).run('return sdk.read("default","a.md")'),"confirmed");
 });
 
 test("revoked admin cannot roll back from an already running session", async t => {

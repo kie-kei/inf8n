@@ -256,11 +256,11 @@ test("startup reclaims interrupted uploads but preserves an active transfer and 
   const second = await serve(t,dir);
   assert.ok(size(dir)<before+bytes.length/2);
   const live = await partial(second.url,"live");
-  const third = await serve(t,dir);
+  await assert.rejects(serve(t,dir), /already in use/);
   const response = once(live,"response");
   live.end();
   assert.equal((await response)[0].statusCode,201);
-  const read = (path:string)=>fetch(third.url+"/api/files?workspace=default&path="+path,{headers:auth});
+  const read = (path:string)=>fetch(second.url+"/api/files?workspace=default&path="+path,{headers:auth});
   assert.equal(await (await read("saved")).text(),"saved");
   assert.equal((await read("lost")).status,404);
   assert.deepEqual(Buffer.from(await (await read("live")).arrayBuffer()),bytes);

@@ -21,9 +21,9 @@ test("the manual, help and frozen SDK reflect global grants, not workspace autho
     assert.equal(manual,preview.manual);
     const writable = [agent,admin,publisher].includes(key);
     assert.equal(/write|delete|append/.test(files),writable);
-    for(const method of ["status","diff","discard","refresh","read","write","writeBase64","append","delete","edit","replaceSection","move","commit","publish","rollback"]) {
+    for(const method of ["status","diff","discard","refresh","read","write","writeBase64","append","delete","edit","replaceSection","move","commit","rebase","unstage","publish","rollback"]) {
       const expected = method==="rollback" ? key===admin : method==="publish" ? key===admin || key===publisher :
-        ["write","writeBase64","append","delete","edit","replaceSection","move","commit"].includes(method) ? writable : true;
+        ["write","writeBase64","append","delete","edit","replaceSection","move","commit","rebase","unstage"].includes(method) ? writable : true;
       assert.equal(names.includes(method),expected,method);
       assert.equal(manual.includes(method),expected,method);
     }

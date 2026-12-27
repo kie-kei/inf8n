@@ -11,20 +11,40 @@ function compare(a: string, b: string) {
   return Buffer.compare(Buffer.from(a), Buffer.from(b));
 }
 
-export function changes(db: DatabaseSync, snapshot: Snapshot, tokenId: number) {
+export function conflictPage(conflicts: unknown[]) {
+  if (!conflicts.length) return { conflicts, truncated: false };
+  const first = Buffer.byteLength(JSON.stringify(conflicts[0])) + 1 > 1024 * 1024 - 256
+    ? { items: [], truncated: true } : page(conflicts, 50, 0);
+  return { conflicts: first.items, truncated: first.truncated };
+}
+
+export function inspected(db: DatabaseSync, snapshot: Snapshot, tokenId: number) {
   const entries = [...snapshot.changes.values()].sort((a,b) =>
-    compare(a.workspace,b.workspace) || compare(a.path,b.path));
+    compare(a.workspace,b.workspace) || compare(a.path,b.path) || a.workspaceId - b.workspaceId);
   return entries.map(entry => {
-    const { workspace, path, workspaceId } = entry;
-    if (authorize(db, tokenId, workspace, "read").workspaceId !== workspaceId) {
-      throw new ApiError(409, "OCC_CONFLICT");
+    const { workspaceId, workspace, path } = entry;
+    let replaced;
+    try {
+      replaced = authorize(db, tokenId, workspace, "read").workspaceId !== workspaceId;
+    } catch (error) {
+      if (!(error instanceof ApiError && error.status === 404)) throw error;
+      replaced = true;
     }
     const base = latestFile(db, workspaceId, path, snapshot.baseRev);
-    const head = latestFile(db, workspaceId, path);
-    const versions = { workspace, path, baseVersion: Number(base?.version ?? 0),
-      headVersion: Number(head?.version ?? 0), deletedAtHead: !!head && head.hash === null };
+    const head = replaced ? undefined : latestFile(db, workspaceId, path);
+    return {entry, base, head, replaced};
+  });
+}
+
+export function changes(db: DatabaseSync, snapshot: Snapshot, tokenId: number) {
+  return inspected(db,snapshot,tokenId).map(({entry,base,head,replaced}) => {
+    const { workspace, path } = entry;
+    const unresolved = replaced || entry.unresolvedConflict;
+    const versions = { workspace, path, baseVersion: entry.conflictBaseVersion ?? Number(base?.version ?? 0),
+      headVersion: Number(head?.version ?? 0), deletedAtHead: replaced || (!!head && head.hash === null),
+      ...(unresolved ? { unresolvedConflict: true, conflictReason: replaced ? "workspace_replaced" : entry.conflictReason } : {}) };
     return {
-      versions, conflict: versions.baseVersion !== versions.headVersion,
+      versions, conflict: !!unresolved || versions.baseVersion !== versions.headVersion,
       kind: !entry.bytes ? "deleted" : base?.hash ? "modified" : "created",
       type: entry.type, size: entry.bytes?.byteLength ?? null,
     };

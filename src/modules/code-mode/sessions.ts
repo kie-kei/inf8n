@@ -4,8 +4,9 @@ import { authenticate, workspaceRows } from "../access/index.ts";
 import { execute } from "./execution.ts";
 import { sourceLimit } from "../../shared/limits.ts";
 import { ApiError, input, object } from "../../shared/validation.ts";
-import { headRevision, key, charge, type Snapshot } from "../workspace/index.ts";
-import { readView } from "../../infrastructure/storage.ts";
+import { headRevision, key, charge, type Entry, type Snapshot } from "../workspace/index.ts";
+import { receiptTTL } from "../../infrastructure/idempotency.ts";
+import { transaction } from "../../infrastructure/storage.ts";
 import { registry } from "./manual.ts";
 
 type Viewer = ReturnType<typeof authenticate>;
@@ -50,15 +51,24 @@ export function codeMode(db: DatabaseSync, dataDir: string) {
   const maxBytes = budget("INF8N_MAX_STAGING_BYTES", 32 * 1024 * 1024);
   const maxSessions = budget("INF8N_MAX_SESSIONS", 256);
   const ttl = 24 * 60 * 60 * 1000;
-  let running = 0;
-  const sessions = new Map<string, { task?: string; tokenId: number; snapshot: Snapshot; reserved: number; expires: number; busy: boolean }>();
+  const activeRuns = new Map<string, { checkpointBytes: number; currentBytes: number }>();
   const active = db.prepare("SELECT 1 FROM active_tokens WHERE id = ?");
   function sweep() {
     const now = Date.now();
-    for (const [id, session] of sessions) {
-      if (!session.busy && (session.expires <= now || !active.get(session.tokenId))) sessions.delete(id);
-    }
+    const [first, second] = activeRuns.keys();
+    db.prepare(`DELETE FROM sessions WHERE id NOT IN (?,?)
+      AND (expires_at <= ? OR token_id NOT IN (SELECT id FROM active_tokens))`)
+      .run(first ?? "", second ?? "", now);
+    db.prepare(`DELETE FROM idempotency_keys WHERE created_at <= ?
+      OR token_id NOT IN (SELECT id FROM active_tokens)`).run(now - receiptTTL);
   }
+  function usage() {
+    let total = Number(db.prepare(`SELECT sum(128 + octet_length(workspace) + octet_length(path)
+      + coalesce(octet_length(bytes),0)) AS n FROM session_staging`).get()!.n);
+    for (const run of activeRuns.values()) total += Math.max(0, run.currentBytes - run.checkpointBytes);
+    return total;
+  }
+  sweep();
   const timer = setInterval(sweep, 60_000).unref();
 
   function start(user: Viewer, data: unknown) {
@@ -70,12 +80,15 @@ export function codeMode(db: DatabaseSync, dataDir: string) {
       input(task && [...task].length <= 512);
     }
     sweep();
-    if (sessions.size >= maxSessions) throw new ApiError(429, "SESSION_LIMIT");
-    const id = randomUUID();
-    const result = readView(db, () => preview(db, user, id, headRevision(db)));
-    const baseRev = result.base_rev;
-    sessions.set(id, { task, tokenId: user.id, snapshot: { baseRev, changes: new Map() }, reserved: 0, expires: Date.now() + ttl, busy: false });
-    return result;
+    return transaction(db, () => {
+      if (Number(db.prepare("SELECT count(*) AS n FROM sessions").get()!.n) >= maxSessions)
+        throw new ApiError(429, "SESSION_LIMIT");
+      const id = randomUUID();
+      const result = preview(db, user, id, headRevision(db));
+      db.prepare("INSERT INTO sessions(id,token_id,base_rev,task,expires_at) VALUES(?,?,?,?,?)")
+        .run(id, user.id, result.base_rev, task ?? null, Date.now() + ttl);
+      return result;
+    });
   }
 
   async function run(user: Viewer, data: unknown, signal: AbortSignal) {
@@ -83,21 +96,42 @@ export function codeMode(db: DatabaseSync, dataDir: string) {
     const { session_id, code } = data;
     input(typeof session_id === "string" && typeof code === "string" && code.isWellFormed());
     if (Buffer.byteLength(code) > sourceLimit) throw new ApiError(413, "SOURCE_LIMIT");
-    const session = sessions.get(session_id);
-    if (!session || session.tokenId !== user.id || (!session.busy && session.expires <= Date.now())) {
+    const session = db.prepare("SELECT * FROM sessions WHERE id=?").get(session_id);
+    const busy = activeRuns.has(session_id);
+    const expired = session && !busy && Number(session.expires_at) <= Date.now();
+    if (!session || session.token_id !== user.id || expired) {
+      if (expired) db.prepare("DELETE FROM sessions WHERE id=?").run(session_id);
       throw new ApiError(410, "SESSION_EXPIRED");
     }
-    if (session.busy) throw new ApiError(409, "SESSION_BUSY");
-    if (running >= 2) throw new ApiError(503, "SERVER_BUSY");
-    let checkpointBytes = session.reserved;
-    let bytes = checkpointBytes;
-    session.busy = true;
-    running++;
-    const snapshot = { ...session.snapshot, changes: new Map(session.snapshot.changes) };
+    if (busy) throw new ApiError(409, "SESSION_BUSY");
+    if (activeRuns.size >= 2) throw new ApiError(503, "SERVER_BUSY");
+    const snapshot: Snapshot = { baseRev: Number(session.base_rev), changes: new Map() };
+    let bytes = 0;
+    for (const row of db.prepare(`SELECT workspace_id AS workspaceId, workspace, path, type, bytes,
+      unresolved_conflict AS unresolvedConflict, conflict_reason AS conflictReason,
+      conflict_base_version AS conflictBaseVersion FROM session_staging WHERE session_id=?`).iterate(session_id)) {
+      const entry = { ...row, unresolvedConflict: !!row.unresolvedConflict } as unknown as Entry;
+      snapshot.changes.set(key(entry), entry);
+      bytes += charge(entry);
+    }
+    const reservation = { checkpointBytes: bytes, currentBytes: bytes };
+    activeRuns.set(session_id, reservation);
+    const save = () => transaction(db, () => {
+      if (!active.get(user.id) || !db.prepare("UPDATE sessions SET base_rev=?, expires_at=? WHERE id=?")
+        .run(snapshot.baseRev, Date.now() + ttl, session_id).changes) return;
+      db.prepare("DELETE FROM session_staging WHERE session_id=?").run(session_id);
+      const insert = db.prepare(`INSERT INTO session_staging(session_id,workspace_id,workspace,path,type,bytes,
+        unresolved_conflict,conflict_reason,conflict_base_version) VALUES(?,?,?,?,?,?,?,?,?)`);
+      for (const e of snapshot.changes.values()) insert.run(session_id, e.workspaceId, e.workspace,
+        e.path, e.type, e.bytes, Number(!!e.unresolvedConflict), e.conflictReason ?? null, e.conflictBaseVersion ?? null);
+    });
     try {
-      const result = await execute(dataDir, code, signal, { methods: [...registry(db,user).routes.keys()], database: db.location(), tokenId: user.id, snapshot, maxBytes },
+      const result = await execute(dataDir, code, signal, { sessionId: session_id, ttl, methods: [...registry(db,user).routes.keys()], database: db.location(), tokenId: user.id, snapshot, maxBytes },
         update => {
-          if ("updates" in update) {
+          if ("rebased" in update) {
+            snapshot.baseRev = update.rebased.baseRev;
+            for (const entry of update.rebased.entries) snapshot.changes.set(key(entry),entry);
+          } else if ("updates" in update) {
             for (const change of update.updates) {
               const id = "entry" in change ? key(change.entry) : change.removed;
               bytes -= charge(snapshot.changes.get(id));
@@ -110,37 +144,27 @@ export function codeMode(db: DatabaseSync, dataDir: string) {
             bytes = 0;
             snapshot.changes.clear();
             if ("committed" in update) {
-              checkpointBytes = 0;
+              reservation.checkpointBytes = 0;
               snapshot.baseRev = update.committed;
-              session.snapshot = { baseRev: update.committed, changes: new Map() };
             } else snapshot.baseRev = update.reset;
           }
-          // Keep the old reservation until this run can no longer roll back to it.
-          session.reserved = Math.max(bytes, checkpointBytes);
-          let total = 0;
-          for (const other of sessions.values()) total += other.reserved;
-          if (total > maxBytes) {
+          reservation.currentBytes = bytes;
+          if (usage() > maxBytes) {
             sweep();
-            if ([...sessions.values()].reduce((sum, s) => sum + s.reserved, 0) > maxBytes) {
-              throw new ApiError(413, "STAGING_LIMIT");
-            }
+            if (usage() > maxBytes) throw new ApiError(413, "STAGING_LIMIT");
           }
         });
-      checkpointBytes = bytes;
-      session.snapshot = snapshot;
+      save();
       return result;
     } catch (error) {
-      if (error instanceof ApiError && error.message === "OCC_CONFLICT" && error.details?.conflicts) {
-        checkpointBytes = bytes;
-        session.snapshot = snapshot;
-      }
+      if (error instanceof ApiError && error.message === "OCC_CONFLICT" && error.details?.conflicts) save();
       throw error;
     } finally {
-      session.reserved = checkpointBytes;
-      running--;
-      session.busy = false;
-      session.expires = Date.now() + ttl;
-      if (!db.isOpen || !active.get(user.id)) sessions.delete(session_id);
+      activeRuns.delete(session_id);
+      if (db.isOpen) {
+        if (!active.get(user.id)) db.prepare("DELETE FROM sessions WHERE id=?").run(session_id);
+        else db.prepare("UPDATE sessions SET expires_at=? WHERE id=?").run(Date.now() + ttl, session_id);
+      }
     }
   }
   return { start, run, close: () => clearInterval(timer) };

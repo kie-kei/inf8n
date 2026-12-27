@@ -194,7 +194,7 @@ const bootstrap = vm.unwrapResult(vm.evalCode(`
     // must debit the same budget, including nested calls.
     const output = {left: ${remaining}};
     const isArray = Array.isArray;
-    const {keys, create} = Object;
+    const {keys, create, defineProperty} = Object;
     const {apply} = Reflect;
     const join = Function.prototype.call.bind(Array.prototype.join);
     const Stack = WeakSet;
@@ -301,10 +301,13 @@ const bootstrap = vm.unwrapResult(vm.evalCode(`
       return join(chunks, "");
     }
     // JSON turns undefined array entries into null. Preserve an explicitly
-    // omitted last argument without altering arity or knowing SDK signatures.
+    // omitted argument without altering arity or knowing SDK signatures.
     const call = (method, args) => {
-      const request = {method, args};
-      if (args.length && args[args.length-1] === undefined) request.lastUndefined = true;
+      const undefinedAt = [];
+      for (let i = 0; i < args.length; i++) {
+        if (args[i] === undefined) defineProperty(undefinedAt, undefinedAt.length, {__proto__:null, value:i});
+      }
+      const request = undefinedAt.length ? {method, args, undefinedAt} : {method, args};
       return parse(rpc(encode(request, {left:${rpcLimit}}, rpc)));
     };
     const sdk = create(null);

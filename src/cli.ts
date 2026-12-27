@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { backupDirectory } from "./infrastructure/backup.ts";
+import { acquireServerLock } from "./infrastructure/lock.ts";
 import { once } from "node:events";
 import { parseArgs } from "node:util";
 import { requireAdmin, createToken, listTokens, revokeToken } from "./modules/access/index.ts";
@@ -39,6 +41,15 @@ function tokenCommand(args: string[]) {
 
 async function main() {
   const action = process.argv[2];
+  if (action === "backup") {
+    const {values} = parseArgs({
+      args: process.argv.slice(3),
+      options: {"data-dir": {type:"string"}, output: {type:"string"}},
+    });
+    if (!values["data-dir"] || !values.output) throw new Error("Usage: inf8n backup --data-dir DIR --output DEST");
+    console.log(JSON.stringify(await backupDirectory(values["data-dir"],values.output)));
+    return;
+  }
   if (action === "token") {
     console.log(JSON.stringify(tokenCommand(process.argv.slice(3))));
     return;
@@ -67,14 +78,28 @@ async function main() {
   if (host !== "127.0.0.1" && host !== "0.0.0.0") throw new Error("Invalid host");
   const port = values.port ?? "8787";
   if (!/^\d+$/.test(port) || Number(port) > 65535) throw new Error("Invalid port");
-  const server = createApi(openStorage(dir), dir);
-  server.listen(Number(port), host);
-  await once(server, "listening");
-  const address = server.address();
-  if (!address || typeof address === "string") throw new Error("Expected TCP address");
-  process.once("SIGINT", () => server.close());
-  process.once("SIGTERM", () => server.close());
-  console.log(JSON.stringify({ url: `http://127.0.0.1:${address.port}` }));
+  const releaseLock = acquireServerLock(dir);
+  let db;
+  let server: ReturnType<typeof createApi> | undefined;
+  try {
+    db = openStorage(dir);
+    server = createApi(db, dir);
+    server.once("close", releaseLock);
+    server.listen(Number(port), host);
+    await once(server, "listening");
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Expected TCP address");
+    const stop = () => server?.close();
+    process.once("SIGINT", stop);
+    process.once("SIGTERM", stop);
+    console.log(JSON.stringify({ url: `http://127.0.0.1:${address.port}` }));
+  } catch (error) {
+    try {
+      if (server) server.close();
+      else db?.close();
+    } finally { releaseLock(); }
+    throw error;
+  }
 }
 
 main().catch((error) => {

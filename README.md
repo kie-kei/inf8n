@@ -119,7 +119,20 @@ unset INF8N_TOKEN
 node src/cli.ts serve --data-dir ./data
 ```
 
-Open [127.0.0.1:8787](http://127.0.0.1:8787/) and sign in with `adminToken`. To restart the server, run only the `serve` command.
+Open [127.0.0.1:8787](http://127.0.0.1:8787/) and sign in with `adminToken`. To restart the server, run only the `serve` command. Only one server can use a data directory at a time. Code Mode sessions and private drafts survive restarts and expire after 24 hours of inactivity.
+
+### Local backup and restore
+
+Run this on the host with access to the data directory, with or without the server running. No token is required. Choose a new destination outside the source, under an existing directory.
+
+```sh
+node src/cli.ts backup --data-dir ./data --output ./snapshot
+node src/cli.ts serve --data-dir ./snapshot --port 8788
+```
+
+The snapshot includes historical files, access grants, publications and private drafts. Protect it like the original. Starting a server on the snapshot makes it a writable, independent copy.
+
+After a lost response, retry `sdk.commit(message, {idempotencyKey})` or `sdk.publish(ws, path, title, {idempotencyKey})` with the same inputs. Receipts last seven days per token and operation. This does **not** make a whole script safe to repeat: an append or move may already have taken effect.
 
 </details>
 

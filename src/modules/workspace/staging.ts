@@ -9,7 +9,11 @@ import { checkPathConflicts, latestFile, fileType } from "./files.ts";
 import { ApiError, filePath, input, object } from "../../shared/validation.ts";
 import { rpcLimit } from "../../shared/limits.ts";
 
+export type ConflictReason = "modified" | "deleted" | "recreated" | "path_conflict" | "workspace_replaced";
 export interface Entry {
+  unresolvedConflict?: boolean;
+  conflictReason?: ConflictReason | null;
+  conflictBaseVersion?: number | null;
   workspace: string;
   workspaceId: number;
   path: string;

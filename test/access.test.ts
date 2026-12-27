@@ -101,18 +101,13 @@ test("REST requires a complete 1–64 character token name and preserves names a
 });
 
 test("concurrent issuance reserves one name across roles and workspaces, even after revocation", async (t) => {
-  const { dir, api, admin, agent, restart } = await setup(t);
+  const { api, admin, agent, restart } = await setup(t);
   assert.equal((await api(admin, "workspaces", "POST", { name: "work" })).status, 201);
-  const peer = await serve(t, dir);
   const reader = { name: "shared", role: "reader", grants: [{ workspace: "work", access: "ro" }] };
   const writer = { name: "shared", role: "agent", grants: [{ workspace: "default", access: "rw" }] };
   const results = await Promise.all([
     api(admin, "tokens", "POST", writer),
-    fetch(peer.url + "/api/tokens", {
-      method: "POST",
-      headers: { authorization: `Bearer ${admin}`, "content-type": "application/json" },
-      body: JSON.stringify(reader),
-    }),
+    api(admin, "tokens", "POST", reader),
   ]);
   assert.deepEqual(results.map(r => r.status).sort(), [201, 409]);
   const winner = await results.find(r => r.status === 201)!.json();

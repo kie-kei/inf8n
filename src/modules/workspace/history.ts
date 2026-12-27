@@ -78,7 +78,7 @@ export function readAt(db: DatabaseSync, tokenId: number, args: unknown[]) {
   return type === "binary" ? {type,version,size,base64:buffer.toString("base64")} : buffer.toString();
 }
 
-export function rollback(db: DatabaseSync, token: string | number, data: unknown, beforeCommit?: () => void) {
+export function rollback(db: DatabaseSync, token: string | number, data: unknown, beforeCommit?: (rev: number) => void) {
   object(data, ["targetRev", "expectedHead", "workspace"]);
   const { targetRev, expectedHead, workspace } = data;
   input(isRevision(targetRev) && isRevision(expectedHead));
@@ -115,7 +115,7 @@ export function rollback(db: DatabaseSync, token: string | number, data: unknown
     `).run({ $rev: rev, $target: targetRev, $scope: scope });
     if (!delta.changes) throw new ApiError(409, "NO_CHANGES");
     applyRevision(db, rev);
-    beforeCommit?.();
+    beforeCommit?.(rev);
     return { rev, changed: Number(delta.changes) };
   });
 }

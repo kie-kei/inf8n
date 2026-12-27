@@ -209,7 +209,7 @@ test("production image: Compose, TLS, isolation and clean restore",async t=>{
   compose("up","-d","--force-recreate","--wait","--wait-timeout","30");
   assert.notEqual(compose("ps","-q","inf8n"),service);
   await waitForHealth();
-  assert.equal((await run(id,"return 0")).error,"SESSION_EXPIRED");
+  assert.equal((await run(id,"return 0")).result,0);
   await checkData("recreated");
   const archive = join(dir,"backup.tar");
   function maintenance(action:string) {

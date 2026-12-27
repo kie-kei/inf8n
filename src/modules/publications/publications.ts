@@ -3,26 +3,32 @@ import type { DatabaseSync } from "node:sqlite";
 import { page } from "../../shared/pages.ts";
 import { authorize, adminWrite } from "../access/index.ts";
 import { readFile, isRevision, key, type Snapshot } from "../workspace/index.ts";
+import { receipt, sha256 } from "../../infrastructure/idempotency.ts";
 import { transaction } from "../../infrastructure/storage.ts";
 import { ApiError, filePath, input, object } from "../../shared/validation.ts";
 
 export function publish(db: DatabaseSync, token: string | number, data: unknown,
                         session?: {snapshot: Snapshot, beforeCommit: () => void}) {
-  object(data,["workspace","path","rev","title"]);
-  const {workspace,path,rev,title = "inf8n"} = data;
-  input(typeof workspace === "string" && typeof path === "string" && isRevision(rev));
+  object(data,["workspace","path","rev","title","idempotencyKey"]);
+  const {workspace,path: name,rev,title = "inf8n"} = data;
+  input(typeof workspace === "string" && typeof name === "string" && isRevision(rev));
   input(typeof title === "string" && title.isWellFormed() && title.trim() && title.length <= 512 && !/\p{Cc}/u.test(title));
   return transaction(db,()=>{
     const {workspaceId,tokenId} = authorize(db,token,workspace,"publish");
-    filePath(path);
+    const path = filePath(name);
+    const ticket = receipt(db, tokenId, "publish", data.idempotencyKey);
+    const hash = sha256(JSON.stringify(["publish",workspaceId,path,rev,title]));
+    if (ticket?.existing) return ticket.replay(hash);
     if (session?.snapshot.changes.has(key({workspaceId,path}))) throw new ApiError(409,"PATH_STAGED");
     const file = readFile(db,workspaceId,path,rev);
     if (file.type !== "markdown") throw new ApiError(415,"NOT_MARKDOWN");
     const slug = randomBytes(24).toString("base64url");
     db.prepare(`INSERT INTO publications(slug,workspace_id,path,rev,title,token_id) VALUES(?,?,?,?,?,?)`)
       .run(slug,workspaceId,path,rev,title,tokenId);
+    const result = {slug,url:"/p/"+slug,rev};
+    ticket?.save(result, hash);
     session?.beforeCommit();
-    return {slug,url:"/p/"+slug,rev};
+    return result;
   });
 }
 

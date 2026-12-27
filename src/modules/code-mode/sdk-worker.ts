@@ -4,7 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { parentPort, workerData } from "node:worker_threads";
 import {
   history, isRevision, readAt, revisionDetails, rollback, headRevision,
-  diff, status, commit, editFile, editStaged, needsOverlay, resetOverlay, tree, navigate,
+  diff, status, commit, rebase, unstage, editFile, editStaged, needsOverlay, resetOverlay, tree, navigate,
 } from "../workspace/index.ts";
 import { publish } from "../publications/index.ts";
 import { readView } from "../../infrastructure/storage.ts";
@@ -18,6 +18,13 @@ import { ApiError, filePath, input, object } from "../../shared/validation.ts";
 const db = new DatabaseSync(workerData.database, { timeout: 5000 });
 db.exec("PRAGMA synchronous = FULL; PRAGMA temp_store = MEMORY");
 resetOverlay(db, workerData.snapshot);
+
+function checkpoint(rev: number) {
+  db.prepare("UPDATE sessions SET base_rev=?, expires_at=? WHERE id=?")
+    .run(Math.max(snapshot.baseRev, rev), Date.now() + workerData.ttl, workerData.sessionId);
+  db.prepare("DELETE FROM session_staging WHERE session_id=?").run(workerData.sessionId);
+  beforeCommit();
+}
 
 function beforeCommit() {
   if (performance.now() >= workerData.deadline || Atomics.compareExchange(workerData.gate, 0, 0, 1) !== 0) {
@@ -42,11 +49,16 @@ port.on("message", (text: string) => {
   try {
     const user = authenticate(db, workerData.tokenId);
     const request = JSON.parse(text);
-    object(request, ["method", "args", "lastUndefined"]);
+    object(request, ["method", "args", "undefinedAt"]);
     input(typeof request.method === "string" && Array.isArray(request.args));
-    if (request.lastUndefined !== undefined) {
-      input(request.lastUndefined === true && request.args.at(-1) === null);
-      request.args[request.args.length-1] = undefined;
+    if (request.undefinedAt !== undefined) {
+      input(Array.isArray(request.undefinedAt));
+      let previous = -1;
+      for (const i of request.undefinedAt) {
+        input(Number.isSafeInteger(i) && i > previous && i < request.args.length && request.args[i] === null);
+        request.args[i] = undefined;
+        previous = i;
+      }
     }
     const { result, ...update } = dispatch(user, request.method, request.args);
     if (typeof result === "string") checkTextSize(result);
@@ -121,17 +133,25 @@ function dispatch(user: ReturnType<typeof authenticate>, method: string, args: u
     input(args.length <= 1);
     return readView(db, () => ({ result: status(db,snapshot,user.id,args[0]) }));
   }
+  if (method === "rebase") {
+    input(!args.length);
+    return readView(db, () => rebase(db,snapshot,user.id));
+  }
+  if (method === "unstage") return readView(db, () => unstage(db,snapshot,user.id,args));
   if (route === "publish") {
-    input(args.length === 2 || args.length === 3);
-    const [workspace,path,title] = args;
-    const data = {workspace,path,title,rev:snapshot.baseRev};
+    input(args.length >= 2 && args.length <= 4);
+    const [workspace,path,title,opts = {}] = args;
+    object(opts, ["idempotencyKey"]);
+    const data = {workspace,path,title,rev:snapshot.baseRev,idempotencyKey:opts.idempotencyKey};
     return {result:publish(db,user.id,data,{snapshot,beforeCommit})};
   }
   if (route === "commit" || route === "rollback") {
     let result;
     if (method === "commit") {
-      input(args.length === 1);
-      result = commit(db, snapshot, user.id, args[0], beforeCommit);
+      input(args.length === 1 || args.length === 2);
+      const opts = args[1] === undefined ? {} : args[1];
+      object(opts, ["idempotencyKey"]);
+      result = commit(db, snapshot, user.id, args[0], checkpoint, opts.idempotencyKey);
     } else {
       if (user.role !== "admin") throw new ApiError(403,"FORBIDDEN");
       if (snapshot.changes.size) throw new ApiError(409,"STAGING_NOT_EMPTY");
@@ -140,12 +160,12 @@ function dispatch(user: ReturnType<typeof authenticate>, method: string, args: u
       object(opts, ["workspace"]);
       result = rollback(db, user.id, {
         targetRev: args[0], expectedHead: snapshot.baseRev, workspace: opts.workspace,
-      }, beforeCommit);
+      }, checkpoint);
     }
-    snapshot.baseRev = result.rev;
+    snapshot.baseRev = Math.max(snapshot.baseRev, result.rev);
     snapshot.changes.clear();
     resetOverlay(db, snapshot);
-    return { result, committed: result.rev };
+    return { result, committed: snapshot.baseRev };
   }
   if (route === "edit") {
     return editStaged(db, snapshot, user.id, method, args, workerData.maxBytes);

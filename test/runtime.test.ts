@@ -191,7 +191,7 @@ test("enforces source, RPC, output and guest allocation budgets without partial 
   assert.deepEqual(await (await run(session_id, "return 42")).json(), { result: 42, stdout: "" });
 });
 
-test("session IDs are token-bound, revoked sessions free capacity, restart expires them", async t => {
+test("session IDs are token-bound, revoked sessions free capacity, live sessions retain their snapshot across restart", async t => {
   const { dir, server, start, post, run, revoke, admin, agent } = await setup(t, { INF8N_MAX_SESSIONS: "2" });
   const other = await (await post("tokens", { name:"extra-agent", role: "agent", grants: [] }, admin)).json();
   const first = await start();
@@ -208,11 +208,11 @@ test("session IDs are token-bound, revoked sessions free capacity, restart expir
   assert.equal(saved.status, 201);
   await server.stop();
   const restarted = await serve(t, dir);
-  const expired = await fetch(restarted.url + "/api/run", {
+  const resumed = await fetch(restarted.url + "/api/run", {
     method: "POST", headers: { authorization: "Bearer " + agent },
-    body: JSON.stringify({ session_id: first.session_id, code: "return 1" }),
+    body: JSON.stringify({ session_id: first.session_id, code: "return sdk.status().base_rev" }),
   });
-  assert.deepEqual(await expired.json(), { error: "SESSION_EXPIRED" });
+  assert.equal((await resumed.json()).result, first.base_rev);
   const fresh = await fetch(restarted.url + "/api/start", {
     method: "POST", headers: { authorization: "Bearer " + agent },
   });

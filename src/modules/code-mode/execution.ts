@@ -30,12 +30,14 @@ function launch(dataDir: string) {
   throw new ApiError(503, "RUNNER_UNAVAILABLE");
 }
 
-export type Update = { updates: ({ entry: Entry } | { removed: string })[] } | { committed: number } | { reset: number };
+export type Update = { rebased: { baseRev: number; entries: Entry[] } } | { updates: ({ entry: Entry } | { removed: string })[] } | { committed: number } | { reset: number };
 
 interface RpcOwner {
   methods: string[];
   database: string | null;
   tokenId: number;
+  ttl: number;
+  sessionId: string;
   snapshot: Snapshot;
   maxBytes: number;
 }
@@ -97,12 +99,13 @@ export async function execute(dataDir: string, code: string, signal: AbortSignal
           // Synchronous in the guest, but never block the timer or HTTP on SQLite.
           worker.postMessage(text);
           const [response] = await once(worker, "message", { signal: pending.signal });
-          if (response.committed) stage({ committed: response.committed });
+          if (response.committed !== undefined) stage({ committed: response.committed });
           Atomics.compareExchange(gate, 0, 1, 0);
           if (failure) throw failure;
           if (performance.now() >= deadline) throw new ApiError(408, "TIMEOUT");
           if (response.error) throw new ApiError(response.status, response.error, response.details);
           if (response.reset !== undefined) stage({ reset: response.reset });
+          if (response.rebased) stage({ rebased: response.rebased });
           if (response.updates) stage({ updates: response.updates });
           if (Buffer.byteLength(response.reply) > rpcLimit) throw new ApiError(413, "RPC_LIMIT");
           child.stdin.write(frame(kind.reply, response.reply));

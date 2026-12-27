@@ -24,7 +24,11 @@ test("optional undefined is omitted across SDK methods; explicit null and bad ar
     sdk.edit("default","a.md","A","A",undefined);
     sdk.diff("default","a.md",undefined);
     sdk.diff(undefined); sdk.status(undefined);
-    sdk.commit("add");
+    sdk.commit("add",undefined);
+    sdk.rebase();
+    Array.prototype.push = () => { throw 1 };
+    Object.defineProperty(Array.prototype,"0",{set(){throw 1}});
+    sdk.publish("default","a.md",undefined,{idempotencyKey:"link"});
     sdk.tree("default",undefined,undefined,undefined);
     sdk.ls("default",undefined,undefined,{limit:1});
     sdk.history(undefined); sdk.search("A",undefined);
@@ -36,6 +40,9 @@ test("optional undefined is omitted across SDK methods; explicit null and bad ar
     'sdk.publish("default","a.md",null)','sdk.rollback(0,null)','sdk.rollback(0,{},undefined)',
     'sdk.edit("default","a.md","A","B",null)','sdk.edit("default","a.md","A","B",{},undefined)',
     'sdk.move("default","a.md","b",null)','sdk.replaceSection("default","a.md",1,"",undefined)',
+    'sdk.rebase(undefined)','sdk.unstage("default")','sdk.unstage("default","a",undefined)',
+    'sdk.commit("bad",null)','sdk.commit("bad",{extra:1})','sdk.commit("bad",{idempotencyKey:" "})',
+    'sdk.publish("default","a.md",null,{idempotencyKey:"link"})','sdk.publish("default","a.md",undefined,null)',
     'sdk.discard(undefined)','sdk.write("default","a.md",undefined)']) {
     await run(call,"INVALID_PARAMETER");
   }

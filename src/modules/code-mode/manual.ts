@@ -58,9 +58,9 @@ const modules = [
     help: "",
   },
   {
-    route: "commit", permission: "write", methods: ["commit"],
-    summary: "sdk.commit(message) saves atomically (8 KiB UTF-8). Errors revert this run to its start or latest successful save. Only OCC_CONFLICT keeps attempted edits: collect status({conflictsOnly:true}) and diff before discard, refresh and retry.",
-    help: "Check status() and diff() after edit, replaceSection or move before commit(message). Maximum 8192 UTF-8 bytes (MESSAGE_LIMIT). diff(ws,path,{limit,offset,context}) returns unified hunks (context 0–10, default 3) or binary metadata. OCC_CONFLICT keeps staging. Save your changes, discard(), refresh(), then reapply. Do not retry blindly.",
+    route: "commit", permission: "write", methods: ["commit", "rebase", "unstage"],
+    summary: "sdk.commit(msg,{idempotencyKey?}) saves atomically (8 KiB UTF-8). Errors revert to run start or last save. OCC_CONFLICT keeps edits: rebase(), inspect status({conflictsOnly:true}), rewrite or unstage(ws,path).",
+    help: "commit(msg,{idempotencyKey?}) accepts 8192 UTF-8 bytes (MESSAGE_LIMIT). A key retries one operation for 7 days, not the script. Check diff(ws,path,{limit,offset,context}) for unified hunks or binary metadata. After OCC_CONFLICT use rebase() to advance to HEAD. Inspect status({conflictsOnly:true}), readAt(ws,path,baseVersion) and diff. Resolve each conflict by writing merged content or unstage(ws,path) to drop that draft.",
   },
   {
     route: "history", permission: "read", methods: ["history","readAt"],
@@ -74,8 +74,8 @@ const modules = [
   },
   {
     route: "publish", permission: "publish", methods: ["publish"],
-    summary: "publish(ws,path,title?) immediately shares saved Markdown at base_rev. Survives errors. Check links before retrying.",
-    help: "sdk.publish(ws,path,title?) returns {url,slug,rev}. Requires admin or rw + publish. Shares saved Markdown at base_rev immediately, never attachments. A staged path fails. Publication survives errors and token revocation. Ask admin to list/revoke links.",
+    summary: "publish(ws,path,title?,{idempotencyKey?}) immediately shares saved Markdown at base_rev. Survives errors. Check links before retrying.",
+    help: "sdk.publish(ws,path,title?,{idempotencyKey?}) retries the same revision and title by key for 7 days; returns {url,slug,rev}. Requires admin or rw + publish. Shares saved Markdown at base_rev immediately, never attachments. A staged path fails. Publication survives errors and token revocation. Ask admin to list/revoke links.",
   },
   {
     route: "help", permission: "read", methods: ["help"],
