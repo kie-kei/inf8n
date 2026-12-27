@@ -24,8 +24,11 @@ export function commit(db: DatabaseSync, snapshot: Snapshot, tokenId: number, me
     // Deleted workspaces still participate in workspace_replaced conflict reporting.
     if (user.role !== "admin") {
       const live = db.prepare("SELECT 1 FROM workspaces WHERE id=?");
-      for (const entry of snapshot.changes.values()) {
-        if (live.get(entry.workspaceId)) authorize(db,tokenId,entry.workspace,"write");
+      const checked = new Set<number>();
+      for (const {workspaceId, workspace} of snapshot.changes.values()) {
+        if (checked.has(workspaceId)) continue;
+        if (live.get(workspaceId)) authorize(db, tokenId, workspace, "write");
+        checked.add(workspaceId);
       }
       if (!db.prepare("SELECT 1 FROM workspace_grants WHERE token_id=? AND access='rw'").get(tokenId))
         throw new ApiError(403,"FORBIDDEN");
@@ -45,10 +48,11 @@ export function commit(db: DatabaseSync, snapshot: Snapshot, tokenId: number, me
     }
     if (!entries.length) throw new ApiError(409, "NO_CHANGES");
     if (conflicts.length) rejectConflicts(conflicts);
-    for (const entry of entries) {
-      const { workspaceId, admin } = authorize(db, tokenId, entry.workspace, "write");
-      const base = latestFile(db, workspaceId, entry.path, snapshot.baseRev);
-      if (!admin) checkPathPolicy(db, workspaceId, entry.path, base?.hash ? "modify" : "create");
+    if (user.role !== "admin") {
+      for (const {workspaceId, path} of entries) {
+        const base = latestFile(db, workspaceId, path, snapshot.baseRev);
+        checkPathPolicy(db, workspaceId, path, base?.hash ? "modify" : "create");
+      }
     }
     const rev = beginRevision(db, tokenId, message);
     const insert = db.prepare(`

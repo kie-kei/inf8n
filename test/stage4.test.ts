@@ -276,3 +276,49 @@ test("navigation traces preserve order and only authorized canonical locations",
     simple("history"),simple("status"),simple("diff"),located("diff","dir/a.md"),
   ]);
 });
+
+test("client cancellation preserves completed read and commit traces", async t => {
+  const s = await sdkServer(t);
+  const a = await s.start(s.agent);
+  const controller = new AbortController();
+  const running = a.run(`
+    sdk.status();
+    sdk.write("default","ready","ok");
+    sdk.commit("checkpoint");
+    while (true) {}
+  `,undefined,controller.signal).catch(e=>e);
+  async function until<T>(probe:()=>Promise<T>) {
+    const end = performance.now()+5000;
+    while (performance.now()<end) {
+      const result = await probe();
+      if (result) return result;
+      await new Promise(resolve=>setTimeout(resolve,30));
+    }
+    assert.fail("timed out waiting for server");
+  }
+  try {
+    await until(async () => (await (await s.api("history")).json()).revisions.length);
+  } finally {
+    controller.abort();
+    await running;
+  }
+  const log = await until(async () => (await (await s.api("audit?status=CANCELLED&sessionId="+a.session_id)).json()).events[0]);
+  assert.equal(log.committedRev,1);
+  assert.deepEqual(log.reads,[{m:"status",ok:true}]);
+});
+
+test("grant changes preserve other writable drafts and orphaned workspace conflicts", async t => {
+  const s = await sdkServer(t);
+  const a = await s.start(s.agent);
+  for (const name of ["keep","deleted"]) await s.api("workspaces","POST",{name});
+  const update = (names:string[],publish:boolean) => s.api("tokens?id=2","PUT",{
+    grants:names.map(workspace=>({workspace,access:"rw",publish})),
+  });
+  await update(["default","keep","deleted"],true);
+  await a.run('for(const ws of ["default","keep","deleted"]) sdk.write(ws,"a",ws)');
+  await s.api("workspaces?name=deleted","DELETE");
+  await update(["keep"],false);
+  assert.deepEqual(await a.run("return sdk.status().items.map(e=>[e.workspace,e.conflictReason??null])"),
+    [["deleted","workspace_replaced"],["keep",null]]);
+  assert.equal(await a.run('sdk.unstage("deleted","a"); return sdk.commit("save").changed'),1);
+});
