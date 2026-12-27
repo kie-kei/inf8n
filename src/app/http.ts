@@ -267,7 +267,7 @@ export function createApi(db: DatabaseSync, dataDir: string) {
         const result = changeFile(db, {
           token, workspace, path, expected, blob, contentType: req.headers["content-type"],
         });
-        if (path.startsWith(".sdk/")) await sessions.probe([result.workspaceId],result.metadata.version,1500);
+        if (path.startsWith(".sdk/")) await sessions.probe([result.workspaceId],result.metadata.version);
         if (log && blob) {
           log.details = {workspace,path,size:blob.size};
           log.committedRev = result.metadata.version;

@@ -4,75 +4,83 @@ import type { authenticate } from "../access/index.ts";
 
 const reserved = new Set(["__proto__", "constructor", "prototype", "toString", "valueOf",
   "hasOwnProperty", "isPrototypeOf", "propertyIsEnumerable", "toLocaleString", "then"]);
-export const helperLimit = 65536;
-const diagnostics = ["UNTRUSTED", "NOT_TEXT", "TOO_LARGE"] as const;
-type Diagnostic = typeof diagnostics[number];
-type File = { path: string; hash: string; type: string };
 export type Helper = { workspace: string; name: string };
-type Candidate = Helper & File & { depsHash: string; error?: Diagnostic };
+export type PreviewHelper = Helper & ({error:string} | {exports:string[] | null;summary:string | null});
 
-// With no revision, the caller holds the start transaction at HEAD. Otherwise
-// resolve the last version first, including tombstones, never the draft overlay.
-export function catalog(db: DatabaseSync, id: number, rev?: number) {
-  const sources: File[] = [];
-  const entries: (File & {name:string; error?:Diagnostic})[] = [];
-  const rows = db.prepare(`
-    SELECT f.path,f.hash,f.type,f.size,t.version AS trusted FROM file_revisions f
-    ${rev === undefined ? "JOIN current_files USING(workspace_id,path,version)" : ""}
+export function helperError(trusted: boolean, type: string, size: number) {
+  if (!trusted) return "UNTRUSTED";
+  if (type === "binary") return "NOT_TEXT";
+  if (size > 65536) return "TOO_LARGE";
+  return null;
+}
+
+export function registerHelpers(db: DatabaseSync) {
+  const options = {deterministic:true,directOnly:true};
+  db.function("sdk_digest",options,json=>sha256(String(json)));
+  db.function("sdk_error",options,(trusted,type,size)=>helperError(!!trusted,String(type),Number(size)));
+  db.function("sdk_name",options,path=>{
+    const name = String(path).slice(5,-3);
+    return /^[a-zA-Z_][a-zA-Z0-9_]{0,63}$/.test(name) && !reserved.has(name) ? name : null;
+  });
+}
+
+// Start holds the transaction at HEAD. Run and probe must resolve the latest
+// version at a fixed revision, including tombstones, never the draft overlay.
+function files(current: boolean, scope: string) {
+  return `SELECT w.name AS workspace,f.workspace_id,f.path,f.hash,f.type,
+      sdk_name(f.path) AS name,sdk_error(t.version,f.type,f.size) AS blocked
+    FROM workspaces w JOIN file_revisions f ON w.id=f.workspace_id
+    ${current ? "JOIN current_files USING(workspace_id,path,version)" : ""}
     LEFT JOIN sdk_trusted_versions t USING(workspace_id,path,version)
-    WHERE f.workspace_id=? AND f.path GLOB '.sdk/*.js' AND f.hash IS NOT NULL
-      ${rev === undefined ? "" : `AND f.version=(SELECT max(version) FROM file_revisions
-        WHERE workspace_id=f.workspace_id AND path=f.path AND version<=?)`}
-    ORDER BY f.path`).iterate(id,...(rev === undefined ? [] : [rev]));
-  for (const row of rows) {
-    const file = {path:String(row.path),hash:String(row.hash),type:String(row.type)};
-    const error = !row.trusted ? "UNTRUSTED" : file.type === "binary" ? "NOT_TEXT"
-      : Number(row.size) > helperLimit ? "TOO_LARGE" : undefined;
-    if (!error) sources.push(file);
-    const name = file.path.slice(5,-3);
-    if (/^[a-zA-Z_][a-zA-Z0-9_]{0,63}$/.test(name) && !reserved.has(name))
-      entries.push({...file,name,error});
-  }
-  const depsHash = sha256(JSON.stringify(sources.map(f => [f.path,f.hash,f.type])));
-  return {sources,entries,depsHash};
+    WHERE ${scope} AND f.path GLOB '.sdk/*.js' AND f.hash IS NOT NULL
+    ${current ? "" : `AND f.version=(SELECT max(version) FROM file_revisions
+      WHERE workspace_id=f.workspace_id AND path=f.path AND version<=$rev)`}`;
 }
 
+const visible = `($admin OR EXISTS(SELECT 1 FROM workspace_grants g
+  WHERE g.workspace_id=w.id AND g.token_id=$token))`;
+const dependencies = `SELECT workspace_id,
+    sdk_digest(json_group_array(json_array(path,hash,type) ORDER BY path)) AS deps_hash
+  FROM files WHERE blocked IS NULL GROUP BY workspace_id`;
+
+export function catalog(db: DatabaseSync, workspaceId: number, rev: number) {
+  return db.prepare(`WITH files AS (${files(false,"w.id=$workspace")}), deps AS (${dependencies})
+    SELECT path,name,hash,type,deps_hash,exports_json IS NULL AND error IS NULL AS missing
+    FROM files JOIN deps USING(workspace_id)
+    LEFT JOIN sdk_helper_cache USING(hash,type,deps_hash)
+    WHERE blocked IS NULL ORDER BY path`).all({$workspace:workspaceId,$rev:rev});
+}
+
+// Cached errors are advisory. Only the version policy determines admission.
+// Apply both caps in the same order, before trimming the preview to its byte budget.
 export function selectHelpers(db: DatabaseSync, user: ReturnType<typeof authenticate>, rev?: number) {
-  const workspaces = db.prepare(`SELECT id,name FROM workspaces w
-    WHERE (? OR EXISTS(SELECT 1 FROM workspace_grants g WHERE g.workspace_id=w.id AND g.token_id=?))
-    AND EXISTS(SELECT 1 FROM ${rev === undefined ? "current_files" : "file_revisions"}
-      WHERE workspace_id=w.id AND path GLOB '.sdk/*.js')
-    ORDER BY name`).iterate(Number(user.role==="admin"),user.id);
-  const items: Candidate[] = [];
+  const preview = rev === undefined;
+  const query = preview ? `WITH files AS (${files(true,visible)}), deps AS (${dependencies})
+    SELECT workspace,name,blocked,error,exports_json,summary
+    FROM files LEFT JOIN deps USING(workspace_id)
+    LEFT JOIN sdk_helper_cache USING(hash,type,deps_hash)
+    WHERE name IS NOT NULL
+    ORDER BY CASE blocked WHEN 'UNTRUSTED' THEN 1 WHEN 'NOT_TEXT' THEN 2 WHEN 'TOO_LARGE' THEN 3 ELSE 0 END,
+      workspace,path` : `WITH files AS (${files(false,visible)})
+    SELECT workspace,name FROM files WHERE name IS NOT NULL AND blocked IS NULL ORDER BY workspace,path`;
+  const args = {$admin:Number(user.role==="admin"),$token:user.id};
+  const items: Helper[] = [];
+  const metadata: PreviewHelper[] = [];
   const counts = new Map<string,number>();
-  const pending: Candidate[] = [];
   let truncated = false;
-  function add(item: Candidate) {
-    const count = counts.get(item.workspace) ?? 0;
-    if (count >= 32 || items.length >= 64) truncated = true;
-    else {
-      items.push(item);
-      counts.set(item.workspace,count+1);
-    }
+  for (const row of db.prepare(query).iterate(preview ? args : {...args,$rev:rev})) {
+    if (items.length >= 64) { truncated = true; break; }
+    const workspace = String(row.workspace);
+    const count = counts.get(workspace) ?? 0;
+    if (count >= 32) { truncated = true; continue; }
+    counts.set(workspace,count+1);
+    const item = {workspace,name:String(row.name)};
+    items.push(item);
+    if (!preview) continue;
+    const error = row.blocked ?? row.error;
+    metadata.push(error ? {...item,error:String(error)} : {...item,
+      exports:row.exports_json ? JSON.parse(String(row.exports_json)) : null,
+      summary:row.summary === null ? null : String(row.summary)});
   }
-  for (const ws of workspaces) {
-    const {entries,depsHash} = catalog(db,Number(ws.id),rev);
-    for (const entry of entries) {
-      const item = {...entry,workspace:String(ws.name),depsHash};
-      if (!entry.error) add(item);
-      else if (rev === undefined) pending.push(item);
-    }
-  }
-  for (const error of diagnostics) for (const item of pending) if (item.error === error) add(item);
-  return {items,truncated};
-}
-
-export function metadata(db: DatabaseSync, item: Candidate) {
-  const {workspace,name,hash,type,depsHash} = item;
-  if (item.error) return {workspace,name,error:item.error};
-  const row = db.prepare("SELECT * FROM sdk_helper_cache WHERE hash=? AND type=? AND deps_hash=?")
-    .get(hash,type,depsHash);
-  if (row?.error) return {workspace,name,error:String(row.error)};
-  return {workspace,name,exports:row?.exports_json ? JSON.parse(String(row.exports_json)) : null,
-    summary:row?.summary ?? null};
+  return {items,metadata,truncated};
 }

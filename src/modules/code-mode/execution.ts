@@ -95,7 +95,7 @@ export async function execute(dataDir: string, code: string, signal: AbortSignal
           if (performance.now() >= deadline) throw new ApiError(408, "TIMEOUT");
           if (response.error) throw new ApiError(response.status, response.error, response.details);
           if (response.probeWorkspaces?.length) {
-            const budget = Math.min(1500,Math.floor(deadline - performance.now() - 250));
+            const budget = Math.floor(deadline - performance.now() - 250);
             if (budget >= 100) await probe(response.probeWorkspaces,createdRev,budget);
             if (failure) throw failure;
           }

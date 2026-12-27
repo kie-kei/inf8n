@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { authenticate, workspaceRows } from "../access/index.ts";
 import { probeQueue, probeWorkspaces } from "./probes.ts";
-import { selectHelpers, metadata } from "./helpers.ts";
+import { registerHelpers, selectHelpers, type PreviewHelper } from "./helpers.ts";
 import { execute } from "./execution.ts";
 import { sourceLimit } from "../../shared/limits.ts";
 import { ApiError, input, object } from "../../shared/validation.ts";
@@ -18,7 +18,7 @@ function preview(db: DatabaseSync, user: Viewer, session_id: string, base_rev: n
   const workspaces: {name:string;access:string;publish:boolean}[] = [];
   const tree: { workspace: string; path: string }[] = [];
   const result = { session_id, base_rev, manual: registry(db,user).manual, workspaces,
-    helpers: undefined as ReturnType<typeof metadata>[] | undefined, tree, truncated: false };
+    helpers: undefined as PreviewHelper[] | undefined, tree, truncated: false };
   let remaining = 16384 - Buffer.byteLength(JSON.stringify(result));
   function append<T>(list: T[], item: T) {
     remaining -= Buffer.byteLength(JSON.stringify(item)) + (list.length ? 1 : 0);
@@ -31,11 +31,11 @@ function preview(db: DatabaseSync, user: Viewer, session_id: string, base_rev: n
   }
   const helpers = selectHelpers(db,user);
   result.truncated = helpers.truncated;
-  if (helpers.items.length) {
+  if (helpers.metadata.length) {
     remaining -= Buffer.byteLength(',"helpers":[]');
     if (remaining < 0) return { ...result, truncated: true };
     result.helpers = [];
-    for (const item of helpers.items) if (!append(result.helpers,metadata(db,item))) return result;
+    for (const item of helpers.metadata) if (!append(result.helpers,item)) return result;
   }
   const paths = db.prepare(`
     SELECT path FROM current_files WHERE workspace_id = (SELECT id FROM workspaces WHERE name = ?)
@@ -65,6 +65,7 @@ export function codeMode(db: DatabaseSync, dataDir: string, previewTask: boolean
     throw new Error("Invalid INF8N_MAX_CONCURRENT_RUNS");
   const maxBytes = budget("INF8N_MAX_STAGING_BYTES", 32 * 1024 * 1024);
   const maxSessions = budget("INF8N_MAX_SESSIONS", 256);
+  registerHelpers(db);
   const probes = probeQueue(db,dataDir);
   const ttl = 24 * 60 * 60 * 1000;
   const activeRuns = new Map<string, { currentBytes: number }>();
@@ -146,7 +147,7 @@ export function codeMode(db: DatabaseSync, dataDir: string, previewTask: boolean
       snapshot.changes.set(key(entry), entry);
       bytes += charge(entry);
     }
-    const helpers = selectHelpers(db,user,snapshot.baseRev).items.map(({workspace,name}) => ({workspace,name}));
+    const helpers = selectHelpers(db,user,snapshot.baseRev).items;
     const reservation = { currentBytes: bytes };
     activeRuns.set(session_id, reservation);
     const save = () => transaction(db, () => {

@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { blobsFor } from "../../infrastructure/cas.ts";
 import { probeWorkspaces } from "./probes.ts";
-import { helperLimit } from "./helpers.ts";
+import { helperError } from "./helpers.ts";
 import { DatabaseSync } from "node:sqlite";
 import { parentPort, workerData } from "node:worker_threads";
 import {
@@ -90,9 +90,9 @@ port.on("message", ({text,helper}: {text:string;helper:boolean}) => {
           if (!filePath(path).startsWith(".sdk/") || !path.endsWith(".js")) return null;
           trace = {...trace,ws:clip(workspace,160),path:clip(path,160)};
           const file = readFile(db,workspaceId,path,runStart);
-          if (file.type === "binary" || file.size > helperLimit ||
-              !db.prepare("SELECT 1 FROM sdk_trusted_versions WHERE workspace_id=? AND path=? AND version=?")
-                .get(workspaceId,path,file.version)) return null;
+          const trusted = db.prepare("SELECT 1 FROM sdk_trusted_versions WHERE workspace_id=? AND path=? AND version=?")
+            .get(workspaceId,path,file.version);
+          if (helperError(!!trusted,file.type,file.size)) return null;
           return readFileSync(join(blobsFor(db),file.hash),"utf8");
         } catch { return null; }
       });

@@ -1,7 +1,7 @@
 import { posix } from "node:path";
 import type { QuickJSContext, QuickJSHandle } from "quickjs-emscripten-core";
 
-export const awaitError = "Top-level await is not supported in helpers";
+const awaitError = "Top-level await is not supported in helpers";
 
 // Use a synthetic re-export so even an entry previously imported by a sibling
 // resolves through QuickJS's module registry, without running its body twice.
@@ -47,7 +47,7 @@ export function moduleLoader(vm: QuickJSContext, read: (workspace:string,path:st
     return name;
   });
 
-  return (workspace:string, name:string): {value:QuickJSHandle} | {error:QuickJSHandle} => {
+  return (workspace:string, name:string): {value:QuickJSHandle} | {error:QuickJSHandle; pending?:boolean} => {
     const prefix = "ext:"+workspace+"/";
     stack.push({prefix,modules:new Set()});
     try {
@@ -55,7 +55,7 @@ export function moduleLoader(vm: QuickJSContext, read: (workspace:string,path:st
       if (result.error) return {error:result.error};
       return result.value.consume(handle => {
         const state = vm.getPromiseState(handle);
-        if (state.type === "pending") return {error:vm.newError(awaitError)};
+        if (state.type === "pending") return {error:vm.newError(awaitError),pending:true};
         if (state.type === "rejected") return {error:state.error};
         const value = vm.getProp(state.value,"ns");
         if (!state.notAPromise) state.value.dispose();

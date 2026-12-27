@@ -4,10 +4,10 @@ import { fileURLToPath } from "node:url";
 import { ApiError } from "../../shared/validation.ts";
 
 export function launch(dataDir: string, entry: "runner" | "probe") {
-  const runner = fileURLToPath(new URL("./"+entry+".ts", import.meta.url));
+  const entryPath = fileURLToPath(new URL("./"+entry+".ts", import.meta.url));
   const dir = realpathSync(dataDir);
   const options = { cwd: "/", env: {}, stdio: ["pipe", "pipe", "ignore"] as ["pipe", "pipe", "ignore"] };
-  const args = ["--max-old-space-size=96", runner, dir];
+  const args = ["--max-old-space-size=96", entryPath, dir];
   if (process.platform === "linux") {
     const stat = statSync(dir);
     if (process.getuid!() !== 0 || stat.uid !== 0 || (stat.mode & 0o077)) {

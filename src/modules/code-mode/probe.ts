@@ -3,7 +3,7 @@ import quickjs from "@jitl/quickjs-wasmfile-release-sync";
 import { newQuickJSWASMModuleFromVariant, newVariant, type QuickJSHandle } from "quickjs-emscripten-core";
 import { clip } from "../../infrastructure/audit.ts";
 import { checkIsolation } from "./sandbox.ts";
-import { awaitError, moduleLoader } from "./modules.ts";
+import { moduleLoader } from "./modules.ts";
 
 checkIsolation();
 const limit = 8 * 1024 * 1024;
@@ -28,19 +28,43 @@ function inspect(sources: Map<string,string>, name: string) {
   let interrupted = false;
   runtime.setInterruptHandler(() => interrupted ||= performance.now() >= deadline);
   const vm = runtime.newContext();
-  function stringProp(value: QuickJSHandle, key: string) {
-    return vm.getProp(value,key).consume(h => vm.typeof(h) === "string" ? vm.getString(h) : "");
+  // Capture before evaluation: a module may replace globals, throw a proxy
+  // or give a normal exception the same message as a runtime failure.
+  const classify = vm.unwrapResult(vm.evalCode(`(() => {
+    const {isError} = Error;
+    const {getPrototypeOf, getOwnPropertyDescriptor} = Object;
+    const internal = InternalError.prototype, syntax = SyntaxError.prototype;
+    return e => {
+      if (isError(e)) {
+        const proto = getPrototypeOf(e);
+        if (proto === syntax) return "SYNTAX_ERROR";
+        if (proto === internal && getOwnPropertyDescriptor(e,"message")?.value === "out of memory")
+          return "MEMORY_LIMIT";
+      }
+      return "LOAD_ERROR";
+    };
+  })()`));
+  function description(ns: QuickJSHandle) {
+    return vm.getProp(ns,"description").consume(h => {
+      if (vm.typeof(h) !== "string") return null;
+      const text = vm.getString(h);
+      // The WASM string bridge stops at NUL, itself a disallowed control.
+      const length = vm.getProp(h,"length").consume(n=>vm.getNumber(n));
+      return text.length === length ? summary(text) : null;
+    });
   }
   try {
     const load = moduleLoader(vm,(_,path) => sources.get(path));
     const result = load("probe",name);
     if ("error" in result) return result.error.consume(error => {
       if (interrupted) return {error:"TIMEOUT"};
-      const message = stringProp(error,"message");
-      if (message === awaitError) return {error:"TOP_LEVEL_AWAIT"};
-      if (/out of memory/i.test(message)) return {error:"MEMORY_LIMIT"};
-      if (stringProp(error,"name") === "SyntaxError") return {error:"SYNTAX_ERROR"};
-      return {error:"LOAD_ERROR"};
+      if (result.pending) return {error:"TOP_LEVEL_AWAIT"};
+      const kind = vm.callFunction(classify,vm.undefined,error);
+      if (kind.error) {
+        kind.error.dispose();
+        return {error:"LOAD_ERROR"};
+      }
+      return {error:kind.value.consume(h=>vm.getString(h))};
     });
     return result.value.consume(ns => {
       const used = runtime.computeMemoryUsage().consume(usage =>
@@ -51,12 +75,13 @@ function inspect(sources: Map<string,string>, name: string) {
         const exports = keys.map(k=>vm.getString(k)).sort().slice(0,32);
         const first = sources.get(".sdk/"+name+".js")!.split(/\r\n?|\n|\u2028|\u2029/).find(line=>line.trim());
         const fallback = first?.startsWith("// @summary ") ? first.slice(12) : "";
-        return {exports,summary:summary(stringProp(ns,"description")) ?? summary(fallback)};
+        return {exports,summary:description(ns) ?? summary(fallback)};
       } finally { keys.dispose(); }
     });
   } catch {
     return {error:interrupted ? "TIMEOUT" : "LOAD_ERROR"};
   } finally {
+    classify.dispose();
     vm.dispose();
     runtime.dispose();
   }

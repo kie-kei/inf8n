@@ -4,7 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { existsSync, readFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
-import { initWithAgent, invokeCli, tempDir } from "./harness.ts";
+import { initWithAgent, invokeCli, serverClock, tempDir } from "./harness.ts";
 import { sdkServer } from "./sdk-harness.ts";
 
 test("system paths stay protected without path rules, after authorization and before OCC", async t => {
@@ -36,23 +36,30 @@ test("system paths stay protected without path rules, after authorization and be
   assert.equal((await s.api(file,"PUT","x",s.agent)).status,403);
 });
 
+async function upgradeLegacy(s: Awaited<ReturnType<typeof sdkServer>>) {
+  await s.stop();
+  const db = new DatabaseSync(join(s.dir,"inf8n.sqlite"));
+  db.exec("DROP TABLE sdk_trusted_versions; DROP TABLE sdk_helper_cache; PRAGMA user_version=11");
+  db.close();
+  await s.restart();
+}
+
 test("upgrade trusts no legacy helpers; rollback restores trust even for identical bytes", async t => {
   const s = await sdkServer(t);
   const path = "files?workspace=default&path=.sdk/old.js";
-  assert.equal((await s.api(path,"PUT","old")).status,201);
-  await s.stop();
-  const db = new DatabaseSync(join(s.dir,"inf8n.sqlite"));
-  db.exec("DROP TABLE IF EXISTS sdk_trusted_versions; DROP TABLE IF EXISTS sdk_helper_cache; PRAGMA user_version=11");
-  db.close();
-  await s.restart();
+  const save = (suffix = "") => fetch(s.url+"/api/"+path+suffix,{
+    method:"PUT",body:"export default 42",headers:{authorization:"Bearer "+s.admin},
+  });
+  assert.equal((await save()).status,201);
+  await upgradeLegacy(s);
   const legacy = [{workspace:"default",name:"old",error:"UNTRUSTED"}];
   const before = await s.start();
   assert.deepEqual(before.preview.helpers,legacy);
   assert.deepEqual(await before.run("return Object.keys(sdk.ext)"),[]);
   await before.run('sdk.write("default",".sdk/old.js","export default 1")');
   assert.deepEqual(await before.run("return Object.keys(sdk.ext)"),[]);
-  assert.equal((await s.api(path+"&ifVersion=1","PUT","old")).status,200);
-  assert.deepEqual((await s.start()).preview.helpers,[{workspace:"default",name:"old",exports:[],summary:null}]);
+  assert.equal((await save("&ifVersion=1")).status,200);
+  assert.deepEqual((await s.start()).preview.helpers,[{workspace:"default",name:"old",exports:["default"],summary:null}]);
   assert.equal((await s.api("rollback","POST",{targetRev:1,expectedHead:2})).status,201);
   const three = await s.start();
   assert.deepEqual(three.preview.helpers,legacy);
@@ -143,6 +150,7 @@ test("probe isolates failures, measures memory and caches clipped metadata witho
     alloc:"export const a=new Uint8Array(10*1024*1024)",
     broken:"export const = 1",
     loop:"while(true){}",
+    misleading:"throw Error('out of memory')",
     needsSdk:"export const me = sdk.whoami().role",
     pending:"await 1",
     summary:"\n// @summary hello   \nexport const description='bad\\tstring';export default 1",
@@ -153,7 +161,7 @@ test("probe isolates failures, measures memory and caches clipped metadata witho
   const {preview,run} = await s.start(s.agent);
   assert.deepEqual(preview.helpers,[
     {name:"alloc",error:"MEMORY_LIMIT"},{name:"broken",error:"SYNTAX_ERROR"},
-    {name:"loop",error:"TIMEOUT"},{name:"needsSdk",error:"LOAD_ERROR"},
+    {name:"loop",error:"TIMEOUT"},{name:"misleading",error:"LOAD_ERROR"},{name:"needsSdk",error:"LOAD_ERROR"},
     {name:"pending",error:"TOP_LEVEL_AWAIT"},
     {name:"summary",exports:["default","description"],summary:"hello"},
     {name:"valid",exports:["a","default","description"],summary:"🙂".repeat(29)+"…"},
@@ -163,7 +171,8 @@ test("probe isolates failures, measures memory and caches clipped metadata witho
 
 test("concurrency 1 and 3 reserve every active session during sweep and staging accounting", async t => {
   for (const n of [1,3]) {
-    const s = await sdkServer(t,{INF8N_MAX_CONCURRENT_RUNS:String(n),INF8N_MAX_STAGING_BYTES:"450"});
+    const clock = serverClock(t);
+    const s = await sdkServer(t,{...clock.env,INF8N_MAX_CONCURRENT_RUNS:String(n),INF8N_MAX_STAGING_BYTES:"450"});
     const active = [];
     for (let i=0;i<n;i++) {
       const session = await s.start();
@@ -175,7 +184,9 @@ test("concurrency 1 and 3 reserve every active session during sweep and staging 
       undefined,controller.signal).catch(e=>e));
     try {
       await sleep(500);
-      const extra = await s.start();
+      clock.shift(25*60*60*1000);
+      const extra = await s.start(); // Sweep must protect every active ID past its TTL.
+      for (const session of active) await session.run("return 0","SESSION_BUSY");
       const response = await s.api("run","POST",{session_id:extra.session_id,code:"return 1"});
       assert.equal(response.status,503);
       assert.equal((await response.json()).error,"SERVER_BUSY");
@@ -279,11 +290,7 @@ test("legacy entries cannot crowd out 32/64 trusted helpers; preview fits 16 KiB
   const a = await s.start();
   for (const name of ["b","c"]) await s.api("workspaces","POST",{name});
   await a.run(`for(let i=0;i<33;i++)sdk.write("b",".sdk/a"+i+".js","export default 0");sdk.commit("old")`);
-  await s.stop();
-  const db = new DatabaseSync(join(s.dir,"inf8n.sqlite"));
-  db.exec("DROP TABLE sdk_trusted_versions; DROP TABLE sdk_helper_cache; PRAGMA user_version=11");
-  db.close();
-  await s.restart();
+  await upgradeLegacy(s);
   await a.run(`
     for(const ws of ["b","c","default"]) for(let i=0;i<33;i++)
       sdk.write(ws,".sdk/z"+i+".js","export default 1");
