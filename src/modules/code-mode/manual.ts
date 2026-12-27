@@ -15,7 +15,7 @@ const modules = [
   {
     route: "ext", permission: "read", methods: [],
     summary: "sdk.ext[ws][name]: lazy helpers.",
-    help: "sdk.ext[ws][name] loads a committed .sdk/name.js module at the run's initial snapshot with your permissions. List with Object.keys. Only admins or agents with rw + sdk can install helpers. Relative imports must stay under .sdk/; no top-level await.",
+    help: "sdk.ext[ws][name] loads a committed .sdk/name.js ES module at the run's initial snapshot with your permissions (call Object.keys to list). Only admins or agents with rw + sdk can write .sdk/*; commit and refresh/start to test changes in a new run. Entry name must match [A-Za-z_][A-Za-z0-9_]{0,63} (no hyphens or Object/then reserved names); nested .sdk/sub/*.js files are internal imports only. Relative imports must stay under .sdk/*.js (max 16 modules, 64 KiB text per file); no top-level await. Keep sdk.* calls inside exported functions; background probe inspects exports without sdk. Describe helpers via export const description = '...' or a leading // @summary ... line (single-line, up to 120 UTF-8 bytes).",
   },
   {
     route: "tree", permission: "read", methods: ["tree","ls"],
