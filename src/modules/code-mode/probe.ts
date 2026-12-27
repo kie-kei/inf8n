@@ -30,35 +30,52 @@ function inspect(sources: Map<string,string>, name: string) {
   const vm = runtime.newContext();
   // Capture before evaluation: a module may replace globals, throw a proxy
   // or give a normal exception the same message as a runtime failure.
-  const classify = vm.unwrapResult(vm.evalCode(`(() => {
+  const helpers = vm.unwrapResult(vm.evalCode(`(() => {
     const {isError} = Error;
     const {getPrototypeOf, getOwnPropertyDescriptor} = Object;
+    const isWellFormed = Function.prototype.call.bind(String.prototype.isWellFormed);
+    const hasControl = Function.prototype.call.bind(RegExp.prototype.test, /\\p{Cc}/u);
     const internal = InternalError.prototype, syntax = SyntaxError.prototype;
-    return e => {
-      if (isError(e)) {
-        const proto = getPrototypeOf(e);
-        if (proto === syntax) return "SYNTAX_ERROR";
-        if (proto === internal && getOwnPropertyDescriptor(e,"message")?.value === "out of memory")
-          return "MEMORY_LIMIT";
-      }
-      return "LOAD_ERROR";
+    return {
+      classify(e) {
+        if (isError(e)) {
+          const proto = getPrototypeOf(e);
+          if (proto === syntax) return "SYNTAX_ERROR";
+          if (proto === internal && getOwnPropertyDescriptor(e,"message")?.value === "out of memory")
+            return "MEMORY_LIMIT";
+        }
+        return "LOAD_ERROR";
+      },
+      validDescription(s) {
+        return typeof s === "string" && isWellFormed(s) && !hasControl(s);
+      },
     };
   })()`));
+  const classify = vm.getProp(helpers, "classify");
+  const validDescription = vm.getProp(helpers, "validDescription");
+  helpers.dispose();
   function description(ns: QuickJSHandle) {
     return vm.getProp(ns,"description").consume(h => {
       if (vm.typeof(h) !== "string") return null;
-      const text = vm.getString(h);
-      // The WASM string bridge stops at NUL, itself a disallowed control.
-      const length = vm.getProp(h,"length").consume(n=>vm.getNumber(n));
-      return text.length === length ? summary(text) : null;
+      const valid = vm.callFunction(validDescription, vm.undefined, h);
+      if (valid.error) { valid.error.dispose(); return null; }
+      const ok = valid.value.consume(v => vm.dump(v) === true);
+      return ok ? summary(vm.getString(h)) : null;
     });
   }
   try {
     const load = moduleLoader(vm,(_,path) => sources.get(path));
     const result = load("probe",name);
+    runtime.setInterruptHandler(() => false);
     if ("error" in result) return result.error.consume(error => {
       if (interrupted) return {error:"TIMEOUT"};
       if (result.pending) return {error:"TOP_LEVEL_AWAIT"};
+      if (vm.typeof(error) === "object" && vm.dump(error) === null) {
+        const probe = vm.evalCode("new Array(4096)");
+        if (probe.error) { probe.error.dispose(); return {error:"MEMORY_LIMIT"}; }
+        probe.value.dispose();
+      }
+      runtime.setMemoryLimit(16 * 1024 * 1024);
       const kind = vm.callFunction(classify,vm.undefined,error);
       if (kind.error) {
         kind.error.dispose();
@@ -82,6 +99,7 @@ function inspect(sources: Map<string,string>, name: string) {
     return {error:interrupted ? "TIMEOUT" : "LOAD_ERROR"};
   } finally {
     classify.dispose();
+    validDescription.dispose();
     vm.dispose();
     runtime.dispose();
   }

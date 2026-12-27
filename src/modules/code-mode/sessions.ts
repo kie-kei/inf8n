@@ -32,8 +32,10 @@ function preview(db: DatabaseSync, user: Viewer, session_id: string, base_rev: n
   const helpers = selectHelpers(db,user);
   result.truncated = helpers.truncated;
   if (helpers.metadata.length) {
-    remaining -= Buffer.byteLength(',"helpers":[]');
-    if (remaining < 0) return { ...result, truncated: true };
+    const header = Buffer.byteLength(',"helpers":[]');
+    const first = Buffer.byteLength(JSON.stringify(helpers.metadata[0]));
+    if (remaining < header + first) return { ...result, truncated: true };
+    remaining -= header;
     result.helpers = [];
     for (const item of helpers.metadata) if (!append(result.helpers,item)) return result;
   }

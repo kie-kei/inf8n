@@ -88,8 +88,11 @@ const loadModule = moduleLoader(vm, (workspace,path) => {
   if (source !== undefined) loadedNames.add("ext:"+workspace+"/"+path);
   return source;
 });
-const loadHelper = vm.newFunction("loadHelper", (workspace,name) =>
-  loadModule(vm.getString(workspace!),vm.getString(name!)));
+const loadHelper = vm.newFunction("loadHelper", (workspace,name) => {
+  const result = loadModule(vm.getString(workspace!),vm.getString(name!));
+  if ("error" in result && result.pending) scriptError(result.error);
+  return result;
+});
 // Capture intrinsics before user code. Only inspect branded errors; even
 // their prototype chains may contain proxies with hostile getPrototypeOf traps.
 const describe = vm.unwrapResult(vm.evalCode(`

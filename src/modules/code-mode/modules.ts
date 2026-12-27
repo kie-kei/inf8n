@@ -26,10 +26,11 @@ export function moduleLoader(vm: QuickJSContext, read: (workspace:string,path:st
     if (!specifier.startsWith("./") && !specifier.startsWith("../")) throw Error("Relative imports only");
     const parts = posix.dirname(base.slice(prefix.length)).split("/");
     for (const part of specifier.split("/")) {
+      if (!part) throw Error("Invalid helper path");
       if (part === "..") {
         if (parts.length === 1) throw Error("Invalid helper path");
         parts.pop();
-      } else if (part && part !== ".") parts.push(part);
+      } else if (part !== ".") parts.push(part);
     }
     const path = parts.join("/");
     if (!path.startsWith(".sdk/") || !path.endsWith(".js")) throw Error("Invalid helper path");

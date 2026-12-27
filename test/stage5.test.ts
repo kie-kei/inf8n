@@ -112,7 +112,9 @@ test("hardened namespace, sticky failures, cycles, top-level await and import co
     ok:"export default 42",
     boom:"globalThis.times=(globalThis.times||0)+1;throw Error('ouch')",
     cycle:"sdk.ext.default.loop",loop:"sdk.ext.default.cycle",
-    wait:"await 1",escape:"import '../bad.js'",cross:"import 'ext:then/.sdk/ok.js'",
+    wait:"await 1; sdk.write('default','leaked','x'); export default 1",
+    escape:"import '../bad.js'",cross:"import 'ext:then/.sdk/ok.js'",
+    emptySeg:"import './ok.js/'",dblSlash:"import './/ok.js'",
     huge:"import './big.js'",binary:"import './bytes.js'",bad:"import './missing.js'",
   };
   await a.run(`
@@ -131,14 +133,17 @@ test("hardened namespace, sticky failures, cycles, top-level await and import co
       ...[e,d,m].map(x=>Object.isFrozen(x)&&Object.getPrototypeOf(x)===null)]`),[1,1,1,42,true,true,true,true]);
   assert.deepEqual(await a.run(`
     const e=sdk.ext.default, errors=[];
-    for(const name of ["boom","boom","loop","wait","escape","cross","huge","binary","bad"]){
+    for(const name of ["boom","boom","loop","escape","cross","emptySeg","dblSlash","huge","binary","bad"]){
       try{void e[name]}catch(x){errors.push(x.message)}
     }
     for(const spec of ["node:http","ext:default/.sdk/boom.js","./ok.js"]){
       try{await import(spec);return spec}catch{}
     }
-    return [times,errors.length,...errors.slice(0,4)]`),
-    [1,9,"ouch","ouch","Circular helper load","Top-level await is not supported in helpers"]);
+    return [times,errors.length,...errors.slice(0,3)]`),
+    [1,10,"ouch","ouch","Circular helper load"]);
+  const tla = await a.run("try{void sdk.ext.default.wait}catch{} await Promise.resolve(); return 1","SCRIPT_ERROR");
+  assert.equal(tla.message,"Top-level await is not supported in helpers");
+  assert.deepEqual(await a.run("return sdk.status().items"),[]);
   const err = await a.run("return sdk.ext.default.boom","SCRIPT_ERROR");
   assert.match(err.stack,/<ext:default\/.sdk\/boom.js>:1:/);
 });
@@ -148,8 +153,11 @@ test("probe isolates failures, measures memory and caches clipped metadata witho
   const a = await s.start();
   const sources = {
     alloc:"export const a=new Uint8Array(10*1024*1024)",
+    badSurrogate:'export const description="\\uD800\\0\\0";export default 1',
     broken:"export const = 1",
+    hardOom:"export const a=new Uint8Array(8*1024*1024-90000);const b=[];while(true)b.push([1,2,3,4])",
     loop:"while(true){}",
+    manyExports:Array.from({length:35},(_,i)=>"export const e"+String(i).padStart(2,"0")+"="+i).join(";"),
     misleading:"throw Error('out of memory')",
     needsSdk:"export const me = sdk.whoami().role",
     pending:"await 1",
@@ -160,8 +168,13 @@ test("probe isolates failures, measures memory and caches clipped metadata witho
     sdk.write("default",".sdk/"+k+".js",v);sdk.commit("metadata")`);
   const {preview,run} = await s.start(s.agent);
   assert.deepEqual(preview.helpers,[
-    {name:"alloc",error:"MEMORY_LIMIT"},{name:"broken",error:"SYNTAX_ERROR"},
-    {name:"loop",error:"TIMEOUT"},{name:"misleading",error:"LOAD_ERROR"},{name:"needsSdk",error:"LOAD_ERROR"},
+    {name:"alloc",error:"MEMORY_LIMIT"},
+    {name:"badSurrogate",exports:["default","description"],summary:null},
+    {name:"broken",error:"SYNTAX_ERROR"},
+    {name:"hardOom",error:"MEMORY_LIMIT"},
+    {name:"loop",error:"TIMEOUT"},
+    {name:"manyExports",exports:Array.from({length:32},(_,i)=>"e"+String(i).padStart(2,"0")),summary:null},
+    {name:"misleading",error:"LOAD_ERROR"},{name:"needsSdk",error:"LOAD_ERROR"},
     {name:"pending",error:"TOP_LEVEL_AWAIT"},
     {name:"summary",exports:["default","description"],summary:"hello"},
     {name:"valid",exports:["a","default","description"],summary:"🙂".repeat(29)+"…"},
@@ -305,6 +318,14 @@ test("legacy entries cannot crowd out 32/64 trusted helpers; preview fits 16 KiB
   const large = (await s.start()).preview;
   assert.ok(large.truncated && large.helpers.length < 64);
   assert.ok(Buffer.byteLength(JSON.stringify(large))<=16384);
+  const withoutHelpers = Buffer.byteLength(JSON.stringify({...large,helpers:undefined,tree:[]}));
+  const filler = 16384 - withoutHelpers - 75;
+  assert.ok(filler > 0);
+  await s.api("workspaces","POST",{name:"y".repeat(filler)});
+  const tight = (await s.start()).preview;
+  assert.equal(tight.truncated,true);
+  assert.equal(tight.helpers,undefined);
+  assert.ok(Buffer.byteLength(JSON.stringify(tight))<=16384);
 });
 
 test("long workspace names pass through the internal frames and imports stop at 16 modules", async t => {
