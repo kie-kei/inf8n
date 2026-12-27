@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { initWithAgent, invokeCli, serve, tempDir } from "./harness.ts";
+import { initWithAgent, invokeCli, serve, tempDir, serverClock } from "./harness.ts";
 
 async function setup(t: TestContext, env: NodeJS.ProcessEnv = {}) {
   const dir = tempDir(t);
@@ -220,19 +220,12 @@ test("session IDs are token-bound, revoked sessions free capacity, live sessions
 });
 
 test("session cap never evicts another session, expired IDs release their slots", async t => {
-  // Advance wall time in the CLI subprocess without changing the product TTL.
-  const clock = join(tempDir(t), "clock");
-  writeFileSync(clock, "0");
-  const preload = `import { readFileSync } from "node:fs";
-    const now = Date.now;
-    Date.now = () => now() + Number(readFileSync(${JSON.stringify(clock)}, "utf8"));`;
-  const { post, start, run } = await setup(t, {
-    INF8N_MAX_SESSIONS: "1", NODE_OPTIONS: "--import=data:text/javascript," + encodeURIComponent(preload),
-  });
+  const clock = serverClock(t);
+  const { post, start, run } = await setup(t, {...clock.env, INF8N_MAX_SESSIONS: "1"});
   const first = await start();
   assert.deepEqual(await (await post("start", {})).json(), { error: "SESSION_LIMIT" });
   assert.equal((await run(first.session_id, "return 1")).status, 200);
-  writeFileSync(clock, String(24 * 60 * 60 * 1000));
+  clock.shift(86400_000);
   assert.deepEqual(await (await run(first.session_id, "")).json(), { error: "SESSION_EXPIRED" });
   assert.notEqual((await start()).session_id, first.session_id);
 });

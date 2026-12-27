@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { existsSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { initWithAgent, invokeCli, serve, tempDir } from "./harness.ts";
+import { initWithAgent, invokeCli, serve, tempDir, serverClock } from "./harness.ts";
 import { sdkServer } from "./sdk-harness.ts";
 
 test("commit retries checkpoint once even if the script fails; publish receipts span SDK and REST", async t => {
@@ -116,4 +116,35 @@ test("tombstones protect tree integrity and retain concurrent deletion conflicts
   await restart();
   await run('sdk.move("default","a/b","a")',"OCC_CONFLICT");
   assert.equal(await run('sdk.unstage("default","a");return sdk.commit("child").changed'),1);
+});
+
+test("rebase and unstage update the SQL tree within the same run", async t => {
+  const {start} = await sdkServer(t);
+  const a = await start(), b = await start();
+  await b.run('sdk.write("default","remote","value");sdk.commit("other")');
+  assert.deepEqual(await a.run(`
+    sdk.write("default","local","draft");
+    sdk.rebase();
+    const paths = () => sdk.tree("default").items.map(i=>i.path);
+    const both = paths();
+    sdk.unstage("default","local");
+    sdk.write("default","last","draft");
+    return [both,paths()];
+  `),[["local","remote"],["last","remote"]]);
+});
+
+test("expired receipts allow key reuse both on lookup and after a sweep", async t => {
+  const clock = serverClock(t);
+  const {start,api} = await sdkServer(t,clock.env);
+  const save = 'sdk.write("default","a.md","A");return sdk.commit("add",{idempotencyKey:"same"})';
+  assert.equal((await (await start()).run(save)).rev,1);
+  const publish = async () => {
+    const response = await api("publish","POST",{workspace:"default",path:"a.md",rev:1,idempotencyKey:"same"});
+    assert.equal(response.status,201);
+    return (await response.json()).slug;
+  };
+  const slug = await publish();
+  clock.shift(7 * 86400_000);
+  assert.notEqual(await publish(),slug);
+  assert.equal((await (await start()).run(save)).rev,2);
 });

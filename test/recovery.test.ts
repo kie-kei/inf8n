@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { join } from "node:path";
 import { readFileSync, writeFileSync } from "node:fs";
-import { invokeCli, tempDir } from "./harness.ts";
+import { invokeCli, tempDir, serverClock } from "./harness.ts";
 import { sdkServer } from "./sdk-harness.ts";
 
 test("history sees committed revisions past the snapshot but hides private headers and mixed changes", async t => {
@@ -88,12 +88,8 @@ test("rollback checks admin and global base, preserves other workspaces and chec
 });
 
 test("after restart live sessions retain private staging, committed data, FTS and history survive", async t => {
-  const clock = join(tempDir(t),"clock");
-  writeFileSync(clock,"0");
-  const preload = `import { readFileSync } from "node:fs";
-    const now = Date.now;
-    Date.now = () => now() + Number(readFileSync(${JSON.stringify(clock)}, "utf8"));`;
-  const {start,restart} = await sdkServer(t, {NODE_OPTIONS:"--import=data:text/javascript,"+encodeURIComponent(preload)});
+  const clock = serverClock(t);
+  const {start,restart} = await sdkServer(t,clock.env);
   const old = await start();
   await old.run(`
     sdk.write("default","a.md","confirmed");sdk.commit("checkpoint");
@@ -112,7 +108,7 @@ test("after restart live sessions retain private staging, committed data, FTS an
       sdk.readAt("default","a.md",2),sdk.readAt("default","a.md",3),sdk.search("changed").items.length]
   `),[[3,2,1],"confirmed",[],1,0,1,"changed","confirmed",0]);
   await fresh.run('sdk.read("default","b.md")',"NOT_FOUND");
-  writeFileSync(clock,String(86400_000));
+  clock.shift(86400_000);
   await restart();
   await old.run("return 1","SESSION_EXPIRED");
   assert.equal(await (await start()).run('return sdk.read("default","a.md")'),"confirmed");

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { invokeCli, tempDir } from "./harness.ts";
+import { invokeCli, tempDir, serverClock } from "./harness.ts";
 import { sdkServer } from "./sdk-harness.ts";
 
 test("the manual, help and frozen SDK reflect global grants, not workspace authorization",async t=>{
@@ -254,19 +254,15 @@ test("cancellation, memory limits and revocation prevent late commits and preser
 });
 
 test("expiry reclaims staging for an existing session before next sweep", async t => {
-  const clock = join(tempDir(t),"clock");
-  writeFileSync(clock,"0");
-  const preload = `import { readFileSync } from "node:fs";
-    const now = Date.now; Date.now = () => now() + Number(readFileSync(${JSON.stringify(clock)}, "utf8"));`;
-  const {start} = await sdkServer(t,{INF8N_MAX_STAGING_BYTES:"1024",
-    NODE_OPTIONS:"--import=data:text/javascript," + encodeURIComponent(preload)});
+  const clock = serverClock(t);
+  const {start} = await sdkServer(t,{...clock.env,INF8N_MAX_STAGING_BYTES:"1024"});
   const a = await start();
   const write = 'sdk.write("default","a","A".repeat(700))';
   await a.run(write);
-  writeFileSync(clock,String(3600000));
+  clock.shift(3600000);
   const b = await start();
   await b.run(write,"STAGING_LIMIT");
-  writeFileSync(clock,String(24*3600000));
+  clock.shift(86400_000);
   await b.run(write);
   await a.run("return 1","SESSION_EXPIRED");
 });

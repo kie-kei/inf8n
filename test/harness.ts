@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { createInterface } from "node:readline";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext } from "node:test";
@@ -14,6 +14,17 @@ function tempDir(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), "inf8n-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
+}
+
+// Shift wall time in the CLI subprocess and its workers without changing product TTLs.
+export function serverClock(t: TestContext) {
+  const path = join(tempDir(t), "clock");
+  const shift = (ms: number) => writeFileSync(path,String(ms));
+  shift(0);
+  const preload = `import { readFileSync } from "node:fs";
+    const now = Date.now;
+    Date.now = () => now() + Number(readFileSync(${JSON.stringify(path)}, "utf8"));`;
+  return {shift, env: {NODE_OPTIONS: "--import=data:text/javascript," + encodeURIComponent(preload)}};
 }
 
 export function invokeCli(args: string[], env: NodeJS.ProcessEnv = {}, input?: string) {

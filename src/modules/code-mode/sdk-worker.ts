@@ -135,9 +135,9 @@ function dispatch(user: ReturnType<typeof authenticate>, method: string, args: u
   }
   if (method === "rebase") {
     input(!args.length);
-    return readView(db, () => rebase(db,snapshot,user.id));
+    return readView(db, () => rebase(db,snapshot,user.id), "overlay");
   }
-  if (method === "unstage") return readView(db, () => unstage(db,snapshot,user.id,args));
+  if (method === "unstage") return readView(db, () => unstage(db,snapshot,user.id,args), "overlay");
   if (route === "publish") {
     input(args.length >= 2 && args.length <= 4);
     const [workspace,path,title,opts = {}] = args;

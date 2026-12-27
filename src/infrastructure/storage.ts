@@ -142,19 +142,21 @@ export function digest(token: string) {
   return createHash("sha256").update(token).digest("hex");
 }
 
-// One consistent WAL snapshot without taking a write lock. Discard any
-// temporary overlays built during a read.
-export function readView<T>(db: DatabaseSync, fn: () => T) {
-  db.exec("BEGIN");
-  try { return fn(); }
-  finally { db.exec("ROLLBACK"); }
+// Search uses rollback to discard scratch FTS tables. Overlay edits instead
+// retain their TEMP changes, without taking a write lock on the main database.
+export function readView<T>(db: DatabaseSync, fn: () => T, mode: "scratch" | "overlay" = "scratch") {
+  return atomic(db, fn, "BEGIN", mode === "overlay" ? "COMMIT" : "ROLLBACK");
 }
 
 export function transaction<T>(db: DatabaseSync, fn: () => T): T {
-  db.exec("BEGIN IMMEDIATE");
+  return atomic(db, fn, "BEGIN IMMEDIATE", "COMMIT");
+}
+
+function atomic<T>(db: DatabaseSync, fn: () => T, begin: string, finish: string): T {
+  db.exec(begin);
   try {
     const result = fn();
-    db.exec("COMMIT");
+    db.exec(finish);
     return result;
   } catch (error) {
     if (db.isTransaction) db.exec("ROLLBACK");
