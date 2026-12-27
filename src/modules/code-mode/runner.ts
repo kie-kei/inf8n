@@ -1,28 +1,11 @@
 // Single-use process. No HTTP, SQLite, token or session state lives here.
-import { opendirSync, readFileSync, readSync, writeSync } from "node:fs";
+import { checkIsolation } from "./sandbox.ts";
+import { readSync, writeSync } from "node:fs";
 import quickjs from "@jitl/quickjs-wasmfile-release-sync";
 import { newQuickJSWASMModuleFromVariant, newVariant, type QuickJSHandle } from "quickjs-emscripten-core";
+import { moduleLoader } from "./modules.ts";
 import { frame, headerSize, kind } from "./protocol.ts";
 import { outputLimit, rpcLimit, sourceLimit } from "../../shared/limits.ts";
-
-function checkIsolation() {
-  // macOS adds this locale hint even with an empty spawn environment.
-  if (process.platform === "darwin") delete process.env.__CF_USER_TEXT_ENCODING;
-  if (Object.keys(process.env).length) process.exit(1);
-  if (process.platform === "linux") {
-    const status = readFileSync("/proc/self/status", "utf8");
-    const caps = status.match(/^Cap(?:Eff|Inh|Prm|Amb):\s*\w+$/gm);
-    if (process.getuid!() !== 65534 || process.getgid!() !== 65534 ||
-        process.getgroups!().some(id => id !== 65534) ||
-        caps?.length !== 4 || caps.some(line => !line.endsWith("0000000000000000"))) process.exit(1);
-  } else if (process.platform !== "darwin") process.exit(1);
-  try {
-    opendirSync(process.argv[2]!).closeSync();
-    process.exit(1);
-  } catch (e) {
-    if (!["EACCES", "EPERM"].includes((e as NodeJS.ErrnoException).code ?? "")) process.exit(1);
-  }
-}
 
 function read(size: number) {
   const bytes = Buffer.allocUnsafe(size);
@@ -55,6 +38,7 @@ function fail(error: string): never {
 
 checkIsolation();
 const methods = receive(kind.methods, 4096);
+const helpers = receive(kind.helpers, rpcLimit);
 const code = receive(kind.source, sourceLimit);
 // The Emscripten allocator alone does not reliably account for multiple
 // ArrayBuffers. Cap *all* linear memory, including QuickJS and its stack.
@@ -97,6 +81,15 @@ const rpc = vm.newFunction("rpc", request => {
   send(kind.request, boundedString(request, rpcLimit, "RPC_LIMIT"));
   return vm.newString(receive(kind.reply, rpcLimit));
 });
+const loadedNames = new Set<string>();
+const loadModule = moduleLoader(vm, (workspace,path) => {
+  send(kind.loadHelper,JSON.stringify({workspace,path}));
+  const {source} = JSON.parse(receive(kind.reply,rpcLimit));
+  if (source !== undefined) loadedNames.add("ext:"+workspace+"/"+path);
+  return source;
+});
+const loadHelper = vm.newFunction("loadHelper", (workspace,name) =>
+  loadModule(vm.getString(workspace!),vm.getString(name!)));
 // Capture intrinsics before user code. Only inspect branded errors; even
 // their prototype chains may contain proxies with hostile getPrototypeOf traps.
 const describe = vm.unwrapResult(vm.evalCode(`
@@ -170,6 +163,13 @@ function scriptError(value: QuickJSHandle): never {
   // coordinates only, never forwarding arbitrary stack text or host paths.
   const lines = code.split(/\r\n?|\n|\u2028|\u2029/);
   for (const frame of stack?.split("\n") ?? []) {
+    const ext = /^    at (?:.* \()?(ext:.+):(\d{1,8}):(\d{1,8})\)?$/.exec(frame);
+    if (ext && loadedNames.has(ext[1]!)) {
+      const location = "    at <"+ext[1]+">:"+ext[2]+":"+ext[3]+"\n";
+      if (frames.length + location.length > 4096) break;
+      frames += location;
+      continue;
+    }
     const match = /^    at (?:.* \()?<input>:(\d{1,8}):(\d{1,8})\)?$/.exec(frame);
     if (!match) continue;
     const line = Number(match[1])-2, column = Number(match[2]);
@@ -186,7 +186,7 @@ function scriptError(value: QuickJSHandle): never {
 }
 
 const bootstrap = vm.unwrapResult(vm.evalCode(`
-  ((log, rpc) => {
+  ((log, rpc, loadHelper, helpers) => {
     const { stringify, parse } = JSON;
     const at = Function.prototype.call.bind(String.prototype.charCodeAt);
     const asString = String;
@@ -312,7 +312,43 @@ const bootstrap = vm.unwrapResult(vm.evalCode(`
     };
     const sdk = create(null);
     for (const method of ${methods}) sdk[method] = (...args) => call(method, args);
-    globalThis.sdk = Object.freeze(sdk);
+    const {freeze} = Object;
+    const {defineProperty: define} = Reflect;
+    const InvalidLoad = Error;
+    const ext = create(null);
+    const cache = new Map();
+    const get = Map.prototype.get.bind(cache), set = Map.prototype.set.bind(cache);
+    function load(ws,name) {
+      const id = ws+"/"+name;
+      const previous = get(id);
+      if (previous) {
+        if (previous.loading) throw new InvalidLoad("Circular helper load");
+        if (previous.failed) throw previous.error;
+        return previous.value;
+      }
+      set(id,{__proto__:null,loading:true});
+      try {
+        const ns = loadHelper(ws,name);
+        const wrapper = create(null), exports = keys(ns);
+        for (let i=0; i<exports.length; i++) {
+          const key = exports[i];
+          define(wrapper,key,{__proto__:null,enumerable:true,value:ns[key]});
+        }
+        freeze(wrapper);
+        set(id,{__proto__:null,value:wrapper});
+        return wrapper;
+      } catch(error) {
+        set(id,{__proto__:null,failed:true,error});
+        throw error;
+      }
+    }
+    for (const {workspace:ws,name} of parse(helpers)) {
+      if (!ext[ws]) define(ext,ws,{__proto__:null,enumerable:true,value:create(null)});
+      define(ext[ws],name,{__proto__:null,enumerable:true,get:()=>load(ws,name)});
+    }
+    for (const ws of keys(ext)) freeze(ext[ws]);
+    sdk.ext = freeze(ext);
+    globalThis.sdk = freeze(sdk);
     function printText(text) {
       // stdout is already quoted in the response envelope.
       output.left = stringBytes(text,output.left+2,log);
@@ -330,7 +366,7 @@ const bootstrap = vm.unwrapResult(vm.evalCode(`
     return async source => encode((await new AsyncFunction(source)()) ?? null, output, log);
   })
 `));
-const evaluate = vm.unwrapResult(vm.callFunction(bootstrap, vm.undefined, log, rpc));
+const evaluate = vm.unwrapResult(vm.callFunction(bootstrap, vm.undefined, log, rpc, loadHelper, vm.newString(helpers)));
 const result = vm.callFunction(evaluate, vm.undefined, vm.newString(code));
 if (result.error) scriptError(result.error);
 while (runtime.hasPendingJob()) {

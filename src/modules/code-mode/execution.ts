@@ -1,35 +1,12 @@
+import type { Helper } from "./helpers.ts";
 import type { AuditEntry } from "../../infrastructure/audit.ts";
 import { once } from "node:events";
 import { Worker } from "node:worker_threads";
-import { spawn } from "node:child_process";
-import { realpathSync, statSync } from "node:fs";
-import { fileURLToPath } from "node:url";
+import { launch } from "./sandbox.ts";
 import { frame, headerSize, kind, timeoutMs } from "./protocol.ts";
 import { outputLimit, rpcLimit } from "../../shared/limits.ts";
 import type { Entry, Snapshot } from "../workspace/index.ts";
 import { ApiError } from "../../shared/validation.ts";
-
-const runner = fileURLToPath(new URL("./runner.ts", import.meta.url));
-
-function launch(dataDir: string) {
-  const dir = realpathSync(dataDir);
-  const options = { cwd: "/", env: {}, stdio: ["pipe", "pipe", "ignore"] as ["pipe", "pipe", "ignore"] };
-  const args = ["--max-old-space-size=96", runner, dir];
-  if (process.platform === "linux") {
-    const stat = statSync(dir);
-    if (process.getuid!() !== 0 || stat.uid !== 0 || (stat.mode & 0o077)) {
-      throw new ApiError(503, "RUNNER_UNAVAILABLE");
-    }
-    return spawn(process.execPath, args, { ...options, uid: 65534, gid: 65534 });
-  }
-  if (process.platform === "darwin") {
-    const profile = "(version 1)(allow default)(deny file-read* file-write* (subpath (param \"DATA\")))";
-    return spawn("/usr/bin/sandbox-exec", [
-      "-D", "DATA=" + dir, "-p", profile, process.execPath, ...args,
-    ], options);
-  }
-  throw new ApiError(503, "RUNNER_UNAVAILABLE");
-}
 
 export type Update = { rebased: { baseRev: number; entries: Entry[] } } | { updates: ({ entry: Entry } | { removed: string })[] } | { committed: number } | { reset: number };
 
@@ -43,9 +20,10 @@ interface RpcOwner {
   maxBytes: number;
 }
 
-export async function execute(dataDir: string, code: string, signal: AbortSignal, log: AuditEntry, owner: RpcOwner, stage: (change: Update) => void) {
+export async function execute(dataDir: string, code: string, signal: AbortSignal, log: AuditEntry,
+                              probe: (ids:number[],rev:number,budget:number)=>Promise<void>, helpers: Helper[], owner: RpcOwner, stage: (change: Update) => void) {
   const deadline = performance.now() + timeoutMs;
-  const child = launch(dataDir);
+  const child = launch(dataDir,"runner");
   const pending = new AbortController();
   // 0: running, 1: past the commit point, -1: cancelled. If SQLite is
   // committing, wait for the worker's checkpoint before ending this run.
@@ -65,6 +43,7 @@ export async function execute(dataDir: string, code: string, signal: AbortSignal
   child.stdin.on("error", () => stop(new ApiError(503, "RUNNER_UNAVAILABLE")));
   try {
     child.stdin.write(frame(kind.methods, JSON.stringify(owner.methods)));
+    child.stdin.write(frame(kind.helpers, JSON.stringify(helpers)));
     child.stdin.write(frame(kind.source, code));
     const header = Buffer.alloc(headerSize);
     let used = 0;
@@ -80,7 +59,7 @@ export async function execute(dataDir: string, code: string, signal: AbortSignal
         used = 0;
         if (!payload) {
           const size = header.readUInt32BE(1);
-          const request = header[0] === kind.request;
+          const request = header[0] === kind.request || header[0] === kind.loadHelper;
           if (!size || size > (request ? rpcLimit : outputLimit)) {
             throw new ApiError(413, request ? "RPC_LIMIT" : "OUTPUT_LIMIT");
           }
@@ -91,14 +70,15 @@ export async function execute(dataDir: string, code: string, signal: AbortSignal
         if (performance.now() >= deadline) throw new ApiError(408, "TIMEOUT");
         const text = payload.toString();
         payload = undefined;
-        if (header[0] === kind.request) {
+        const helper = header[0] === kind.loadHelper;
+        if (header[0] === kind.request || helper) {
           if (!worker) {
             worker = new Worker(new URL("./sdk-worker.ts", import.meta.url), { workerData: { ...owner, gate, deadline } });
             worker.on("error", () => stop(new ApiError(503, "SDK_UNAVAILABLE")));
             worker.on("exit", () => stop(new ApiError(503, "SDK_UNAVAILABLE")));
           }
           // Synchronous in the guest, but never block the timer or HTTP on SQLite.
-          worker.postMessage(text);
+          worker.postMessage({text,helper});
           const [response] = await once(worker, "message", { signal: pending.signal });
           const {method,read,createdRev,...location} = response.trace;
           log.rpcCount++;
@@ -114,6 +94,11 @@ export async function execute(dataDir: string, code: string, signal: AbortSignal
           if (failure) throw failure;
           if (performance.now() >= deadline) throw new ApiError(408, "TIMEOUT");
           if (response.error) throw new ApiError(response.status, response.error, response.details);
+          if (response.probeWorkspaces?.length) {
+            const budget = Math.min(1500,Math.floor(deadline - performance.now() - 250));
+            if (budget >= 100) await probe(response.probeWorkspaces,createdRev,budget);
+            if (failure) throw failure;
+          }
           if (response.reset !== undefined) stage({ reset: response.reset });
           if (response.rebased) stage({ rebased: response.rebased });
           if (response.updates) stage({ updates: response.updates });

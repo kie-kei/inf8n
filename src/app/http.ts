@@ -161,7 +161,9 @@ export function createApi(db: DatabaseSync, dataDir: string) {
     if (req.method === "POST" && route === "/api/rollback") {
       // Never silently widen a workspace rollback to all workspaces.
       if (params.size) throw new ApiError(400, "INVALID_PARAMETER");
-      return json(res, 201, rollback(db, token, await readJson(req)));
+      const result = rollback(db, token, await readJson(req));
+      await sessions.probeRevision(result.rev);
+      return json(res, 201, result);
     }
     const revision = /^\/api\/revisions\/(\d+)$/.exec(route ?? "");
     if (req.method === "GET" && revision) {
@@ -265,6 +267,7 @@ export function createApi(db: DatabaseSync, dataDir: string) {
         const result = changeFile(db, {
           token, workspace, path, expected, blob, contentType: req.headers["content-type"],
         });
+        if (path.startsWith(".sdk/")) await sessions.probe([result.workspaceId],result.metadata.version,1500);
         if (log && blob) {
           log.details = {workspace,path,size:blob.size};
           log.committedRev = result.metadata.version;
@@ -288,7 +291,7 @@ export function createApi(db: DatabaseSync, dataDir: string) {
   });
   const closed = new Promise<void>(resolve => server.once("close", async () => {
     searches.close();
-    sessions.close();
+    await sessions.close();
     await audit.close();
     db.close();
     resolve();

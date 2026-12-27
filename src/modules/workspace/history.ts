@@ -111,9 +111,20 @@ export function rollback(db: DatabaseSync, token: string | number, data: unknown
       LEFT JOIN current_files c ON c.workspace_id = t.workspace_id AND c.path = t.path
       LEFT JOIN file_revisions live ON live.workspace_id = c.workspace_id AND live.path = c.path
         AND live.version = c.version
+      LEFT JOIN sdk_trusted_versions pt ON pt.workspace_id=t.workspace_id AND pt.path=t.path AND pt.version=past.version
+      LEFT JOIN sdk_trusted_versions lt ON lt.workspace_id=t.workspace_id AND lt.path=t.path AND lt.version=live.version
       WHERE past.hash IS NOT live.hash OR past.type IS NOT live.type
+         OR (t.path GLOB '.sdk/*' AND (pt.version IS NULL) != (lt.version IS NULL))
     `).run({ $rev: rev, $target: targetRev, $scope: scope });
     if (!delta.changes) throw new ApiError(409, "NO_CHANGES");
+    db.prepare(`
+      INSERT INTO sdk_trusted_versions(workspace_id,path,version)
+      SELECT f.workspace_id,f.path,f.version FROM file_revisions f
+      JOIN sdk_trusted_versions tv ON tv.workspace_id=f.workspace_id AND tv.path=f.path
+        AND tv.version=(SELECT max(version) FROM file_revisions
+          WHERE workspace_id=f.workspace_id AND path=f.path AND version<=?)
+      WHERE f.version=? AND f.hash IS NOT NULL AND f.path GLOB '.sdk/*'
+    `).run(targetRev,rev);
     applyRevision(db, rev);
     beforeCommit?.(rev);
     return { rev, changed: Number(delta.changes) };

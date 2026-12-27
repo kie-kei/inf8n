@@ -4,13 +4,18 @@ import type { authenticate } from "../access/index.ts";
 const modules = [
   {
     route: "whoami", permission: "read", methods: ["whoami"],
-    summary: "sdk.whoami() returns {name,role}. Compare with author.",
+    summary: "sdk.whoami() returns {name,role}. Compare author.",
     help: "sdk.whoami() returns {name,role} for your token. Names are immutable and unique even after revocation. Возвращает имя и роль токена. Имя неизменно и остаётся занятым после отзыва.",
   },
   {
     route: "workspaces", permission: "read", methods: ["workspaces"],
-    summary: "sdk.workspaces({limit,offset}) returns {items,truncated,nextOffset}. Start at offset 0, not after this preview.",
+    summary: "sdk.workspaces({limit,offset}) returns {items,truncated,nextOffset}. Start at offset 0.",
     help: "sdk.workspaces({limit,offset}): visible workspaces by name. Limit 1–500 (default 100). Start at offset 0. Repeat with nextOffset until null.",
+  },
+  {
+    route: "ext", permission: "read", methods: [],
+    summary: "sdk.ext[ws][name]: lazy helpers.",
+    help: "sdk.ext[ws][name] loads a committed .sdk/name.js module at the run's initial snapshot with your permissions. List with Object.keys. Only admins can install helpers. Relative imports must stay under .sdk/; no top-level await.",
   },
   {
     route: "tree", permission: "read", methods: ["tree","ls"],
@@ -108,7 +113,7 @@ export function registry(db: DatabaseSync, user: ReturnType<typeof authenticate>
     if (mod.summary) summaries.push(mod.summary);
     if (mod.help) topics.set(mod.route, [topics.get(mod.route),mod.help].filter(Boolean).join(" "));
   }
-  const manual = `Pass session_id and a JavaScript async function body to run. Use return for JSON results; console.log/warn/error go to stdout. Fresh globals; no imports, host APIs or network.
+  const manual = `Run: session_id and JS async function body. Return JSON; console.log/warn/error → stdout. Fresh globals; no imports, host APIs or network.
 Synchronous sdk methods read a snapshot plus staging. Lists take limit (1–500) and offset.
 ${summaries.join("\n")}
 Reopen expired sessions with start; check history before retrying lost responses.

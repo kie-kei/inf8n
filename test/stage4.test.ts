@@ -4,7 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { existsSync } from "node:fs";
 import { auditService, entry } from "../src/infrastructure/audit.ts";
-import { initialize, openStorage, issueToken } from "../src/infrastructure/storage.ts";
+import { currentSchemaVersion, initialize, openStorage, issueToken } from "../src/infrastructure/storage.ts";
 import { initWithAgent, invokeCli, serve, serverClock, tempDir } from "./harness.ts";
 import { sdkServer } from "./sdk-harness.ts";
 
@@ -17,7 +17,7 @@ test("legacy publish grants migrate to capabilities on real workspace records", 
   old.close();
   const db = openStorage(dir);
   try {
-    assert.equal(db.prepare("PRAGMA user_version").get()?.user_version,11);
+    assert.equal(db.prepare("PRAGMA user_version").get()?.user_version,currentSchemaVersion);
     assert.equal(db.prepare("SELECT capability FROM token_capabilities WHERE token_id=? AND workspace_id>0").get(id)?.capability,"publish");
     assert.ok(!db.prepare("PRAGMA table_info(workspace_grants)").all().some(r=>r.name==="can_publish"));
     assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(),[]);

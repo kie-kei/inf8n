@@ -2,7 +2,7 @@
 
 Структура после [#21](https://github.com/kie-kei/inf8n/issues/21) по [ADR 0001](adr/0001-modular-monolith.md). [Исходное поведение и сценарий сравнения](modular-monolith-baseline.md) зафиксированы на `3ed61fb`.
 
-## Расположение 58 исходных файлов
+## Расположение 63 исходных файлов
 
 Пути относительно `src/`, расширение `.ts` опущено. Каждый исходный файл указан один раз. В последнем столбце — разрешённые прямые зависимости внутри проекта, кроме собственной группы. Обозначение «база» означает `infrastructure` и `shared`.
 
@@ -15,7 +15,7 @@
 | modules/workspace/ | index, rebase, files, revisions, history, staging, editing, commit, status, hunks, lines, markdown | access, база |
 | modules/search/ | index, search, glob, grep | workspace, access, база |
 | modules/publications/ | index, publications | workspace, access, база |
-| modules/code-mode/ | index, sessions, execution, runner, sdk-worker, manual, protocol | workspace, access, search, publications, база |
+| modules/code-mode/ | index, sessions, execution, runner, sdk-worker, manual, protocol, helpers, modules, sandbox, probes, probe | workspace, access, search, publications, база |
 | infrastructure/ | storage, cas, indexing, revision-summary, backup, lock, idempotency, audit, audit-worker | shared |
 | shared/ | validation, pages, limits | — |
 
@@ -29,7 +29,7 @@
 - **Workspace** — readFile, changeFile, tree, versionAuthor, history, revisionDetails, isRevision, readAt, rollback, headRevision, status, diff, commit, rebase, unstage, navigate, key, charge, editFile, editStaged, visibleFile, fileLines, needsOverlay, resetOverlay; типы Entry и Snapshot. Не публиковать внутренние шаги записи ревизии.
 - **Search** — search, scan. Учитывает видимость и несохранённые изменения через Workspace.
 - **Publications** — publish, publications, publication, revokePublication.
-- **Code Mode** — codeMode. Не реэкспортировать исполняемые точки входа runner и sdk-worker.
+- **Code Mode** — codeMode. Не реэкспортировать исполняемые точки входа runner, sdk-worker и probe.
 
 Внутри модуля — прямые импорты своих файлов, без обязательных слоёв. Внешние потребители, включая app и cli, используют только соответствующий `index.ts`. Не открывать дополнительные экспорты только для тестов.
 
@@ -37,7 +37,7 @@
 
 - **Запись и поиск.** Workspace по-прежнему вызывает updateIndex внутри applyRevision, а storage — createIndex при подготовке базы. Реализация обслуживания индекса находится в infrastructure, запросы — в Search. Не вводить асинхронных событий. Общий SQL-фрагмент summarizeRevisions находится в `infrastructure/revision-summary.ts`: его используют и storage, и revisions. Не менять SQL, условия, порядок вызовов или транзакции.
 - **Лимиты и протокол.** Объявления sourceLimit, outputLimit и rpcLimit находятся в `shared/limits.ts`. Потребители импортируют их оттуда. Формат сообщений, timeoutMs и прочие детали протокола остаются внутри Code Mode. Не дублировать константы.
-- **Запуск.** Точка входа — `src/cli.ts`. esbuild собирает `src/web/browser.ts` в `dist/browser.js`, который читает `src/web/ui.ts`. `audit-worker` — отдельная точка входа для записи и очистки журнала, её запускает только `auditService`. Файлы runner и sdk-worker лежат рядом с execution; render и rest-search запускают собственный файл через import.meta.url. Проверить реальные процессы, а не только разрешение импортов.
+- **Запуск.** Точка входа — `src/cli.ts`. esbuild собирает `src/web/browser.ts` в `dist/browser.js`, который читает `src/web/ui.ts`. `audit-worker` — отдельная точка входа для записи и очистки журнала, её запускает только `auditService`. Runner и probe запускаются через общий sandbox. Только runner использует RPC с sdk-worker. Очередь probes запускает не более одной пробы после записи и завершается до закрытия БД. Все три точки входа лежат рядом с execution; render и rest-search запускают собственный файл через import.meta.url. Проверить реальные процессы, а не только разрешение импортов.
 
 ## Проверка изменений
 

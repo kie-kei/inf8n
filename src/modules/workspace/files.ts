@@ -1,7 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { stageBlob } from "../../infrastructure/cas.ts";
 import { authorize, checkPathPolicy } from "../access/index.ts";
-import { applyRevision, beginRevision, requireSnapshot } from "./revisions.ts";
+import { applyRevision, beginRevision, trustSavedHelpers, requireSnapshot } from "./revisions.ts";
 import { page } from "../../shared/pages.ts";
 import { transaction } from "../../infrastructure/storage.ts";
 import { ApiError } from "../../shared/validation.ts";
@@ -111,8 +111,9 @@ export function changeFile(db: DatabaseSync, change: FileChange) {
       INSERT INTO file_revisions(workspace_id, path, version, hash, type, size)
       VALUES (?, ?, ?, ?, ?, ?)
     `).run(workspaceId, path, version, blob?.hash ?? null, type, blob?.size ?? null);
+    if (admin && path.startsWith(".sdk/")) trustSavedHelpers(db, version);
     applyRevision(db, version);
     const metadata = blob ? { path, version, type, size: blob.size } : { path, version, deleted: true };
-    return { created: !exists, metadata };
+    return { workspaceId, created: !exists, metadata };
   });
 }

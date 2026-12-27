@@ -33,5 +33,5 @@ export async function sdkServer(t: TestContext, env: NodeJS.ProcessEnv = {}) {
     await server.stop();
     server = await serve(t, dir, env);
   }
-  return { admin, agent, api, start, restart, get url(): string { return server.url; } };
+  return { admin, agent, api, start, restart, dir, stop: () => server.stop(), get url(): string { return server.url; } };
 }

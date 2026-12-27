@@ -5,7 +5,7 @@ import { checkPathConflicts, latestFile } from "./files.ts";
 import { changes, conflictPage } from "./status.ts";
 import { receipt, sha256, validateKey } from "../../infrastructure/idempotency.ts";
 import { transaction } from "../../infrastructure/storage.ts";
-import { applyRevision, beginRevision } from "./revisions.ts";
+import { applyRevision, beginRevision, trustSavedHelpers } from "./revisions.ts";
 import type { Snapshot } from "./staging.ts";
 import { ApiError, input } from "../../shared/validation.ts";
 
@@ -66,6 +66,7 @@ export function commit(db: DatabaseSync, snapshot: Snapshot, tokenId: number, me
     // One barrier for the whole revision, even if an interrupted write
     // left a renamed but not yet synced blob which this batch reused.
     syncDirectory(blobs);
+    if (user.role === "admin") trustSavedHelpers(db, rev);
     applyRevision(db, rev);
     for (const entry of snapshot.changes.values()) {
       if (entry.bytes) checkPathConflicts(db, entry.workspaceId, entry.path);

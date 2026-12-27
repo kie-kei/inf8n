@@ -22,6 +22,13 @@ export function beginRevision(db: DatabaseSync, tokenId: number, message: string
   return Number(result.lastInsertRowid);
 }
 
+// Only explicit admin saves confer trust. Rollback instead copies the target's trust.
+export function trustSavedHelpers(db: DatabaseSync, rev: number) {
+  db.prepare(`INSERT INTO sdk_trusted_versions(workspace_id,path,version)
+    SELECT workspace_id,path,version FROM file_revisions
+    WHERE version=? AND hash IS NOT NULL AND path GLOB '.sdk/*'`).run(rev);
+}
+
 // Only replace the paths touched by this revision. Tombstones have no live row.
 export function applyRevision(db: DatabaseSync, rev: number) {
   db.prepare(summarizeRevisions + " WHERE id = ?").run(rev);

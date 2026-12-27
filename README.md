@@ -136,6 +136,14 @@ After a lost response, retry `sdk.commit(message, {idempotencyKey})` or `sdk.pub
 
 </details>
 
+## Code Mode helpers
+
+An admin can save an ES module as `.sdk/greet.js` in a workspace, for example `export default name => "Hello, " + name`. In a new session, call `return sdk.ext.default.greet.default("Sam")` for the `default` workspace. Helpers load on first access with the caller’s permissions. They use committed sources at the start of the run, never drafts. See `start.helpers` and `sdk.help("ext")`.
+
+Only admins may change `.sdk` or its descendants. On upgrade, existing helpers and dependencies remain untrusted until an admin reviews and saves them again. Rollback restores the target version’s trust, even if the bytes match.
+
+`INF8N_MAX_CONCURRENT_RUNS` limits simultaneous runs (1–64, default 2). Compose uses 2 for a 768 MiB container. Check memory headroom before raising it.
+
 ## Token names and authorship
 
 Every new token, regardless of role, requires a name: use `--name` in the CLI or `name` in REST. Use 1–64 lowercase letters (a–z), digits, hyphens or underscores. Names are unique across the server. You can’t rename a token or reuse its name, even after revocation.

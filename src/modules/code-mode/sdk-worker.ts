@@ -1,9 +1,14 @@
 // Trusted server-side RPC handler, not the process executing guest code.
 // One connection per active run, opened lazily.
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { blobsFor } from "../../infrastructure/cas.ts";
+import { probeWorkspaces } from "./probes.ts";
+import { helperLimit } from "./helpers.ts";
 import { DatabaseSync } from "node:sqlite";
 import { parentPort, workerData } from "node:worker_threads";
 import {
-  history, isRevision, readAt, revisionDetails, rollback, headRevision,
+  readFile, history, isRevision, readAt, revisionDetails, rollback, headRevision,
   diff, status, commit, rebase, unstage, editFile, editStaged, needsOverlay, resetOverlay, tree, navigate,
 } from "../workspace/index.ts";
 import { publish } from "../publications/index.ts";
@@ -45,7 +50,7 @@ function checkTextSize(value: string) {
 }
 
 const reads = new Set(["workspaces","tree","ls","find","grep","search","outline","readSection",
-  "readLines","read","readBase64","readAt","history","status","diff"]);
+  "readLines","read","readBase64","readAt","history","status","diff","ext"]);
 
 function readLocation(method:string, args:unknown[]) {
   if (!reads.has(method) || ["workspaces","history","status"].includes(method) ||
@@ -69,10 +74,32 @@ function readLocation(method:string, args:unknown[]) {
 
 const port = parentPort!;
 const snapshot = workerData.snapshot;
-port.on("message", (text: string) => {
+const runStart = snapshot.baseRev;
+port.on("message", ({text,helper}: {text:string;helper:boolean}) => {
   let trace = {};
   try {
     const request = JSON.parse(text);
+    if (helper) {
+      trace = {method:"ext",read:true};
+      const {workspace,path} = request;
+      input(typeof workspace === "string" && typeof path === "string");
+      const source = readView(db, () => {
+        authenticate(db,workerData.tokenId);
+        const {workspaceId} = authorize(db,workerData.tokenId,workspace,"read");
+        try {
+          if (!filePath(path).startsWith(".sdk/") || !path.endsWith(".js")) return null;
+          trace = {...trace,ws:clip(workspace,160),path:clip(path,160)};
+          const file = readFile(db,workspaceId,path,runStart);
+          if (file.type === "binary" || file.size > helperLimit ||
+              !db.prepare("SELECT 1 FROM sdk_trusted_versions WHERE workspace_id=? AND path=? AND version=?")
+                .get(workspaceId,path,file.version)) return null;
+          return readFileSync(join(blobsFor(db),file.hash),"utf8");
+        } catch { return null; }
+      });
+      const outcome = source === null ? {ok:false,err:"LOAD_ERROR"} : {ok:true};
+      port.postMessage({reply:JSON.stringify(source === null ? {helperError:true} : {source}),trace:{...trace,...outcome}});
+      return;
+    }
     object(request, ["method", "args", "undefinedAt"]);
     input(typeof request.method === "string" && Array.isArray(request.args));
     if (request.undefinedAt !== undefined) {
@@ -199,7 +226,8 @@ function dispatch(user: ReturnType<typeof authenticate>, method: string, args: u
     snapshot.baseRev = Math.max(snapshot.baseRev, result.rev);
     snapshot.changes.clear();
     resetOverlay(db, snapshot);
-    return { result, createdRev, committed: snapshot.baseRev };
+    return { result, createdRev, committed: snapshot.baseRev,
+      probeWorkspaces: createdRev === undefined ? [] : probeWorkspaces(db,createdRev) };
   }
   if (route === "edit") {
     return editStaged(db, snapshot, user.id, method, args, workerData.maxBytes);

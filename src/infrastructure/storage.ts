@@ -164,6 +164,20 @@ const migrations = [
     CREATE INDEX audit_by_token ON audit_events(token_id, id DESC);
     CREATE INDEX audit_by_session ON audit_events(session_id, id DESC);
     CREATE INDEX audit_by_event ON audit_events(event, id DESC);`,
+  // Do not infer trust from legacy content or authorship.
+  `CREATE TABLE sdk_trusted_versions (
+    workspace_id INTEGER NOT NULL REFERENCES workspace_records(id),
+    path TEXT NOT NULL,
+    version INTEGER NOT NULL REFERENCES revisions(id),
+    PRIMARY KEY (workspace_id, path, version)
+  ) STRICT;
+  CREATE TABLE sdk_helper_cache (
+    hash TEXT NOT NULL,
+    type TEXT NOT NULL CHECK (type IN ('text','markdown','binary')),
+    deps_hash TEXT NOT NULL,
+    exports_json TEXT, summary TEXT, error TEXT,
+    PRIMARY KEY (hash, type, deps_hash)
+  ) STRICT;`,
 ];
 export const currentSchemaVersion = migrations.length + 1;
 

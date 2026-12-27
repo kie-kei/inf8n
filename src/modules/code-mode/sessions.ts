@@ -2,6 +2,8 @@ import { clip, validSession, type AuditEntry } from "../../infrastructure/audit.
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { authenticate, workspaceRows } from "../access/index.ts";
+import { probeQueue, probeWorkspaces } from "./probes.ts";
+import { selectHelpers, metadata } from "./helpers.ts";
 import { execute } from "./execution.ts";
 import { sourceLimit } from "../../shared/limits.ts";
 import { ApiError, input, object } from "../../shared/validation.ts";
@@ -15,7 +17,8 @@ type Viewer = ReturnType<typeof authenticate>;
 function preview(db: DatabaseSync, user: Viewer, session_id: string, base_rev: number) {
   const workspaces: {name:string;access:string;publish:boolean}[] = [];
   const tree: { workspace: string; path: string }[] = [];
-  const result = { session_id, base_rev, manual: registry(db,user).manual, workspaces, tree, truncated: false };
+  const result = { session_id, base_rev, manual: registry(db,user).manual, workspaces,
+    helpers: undefined as ReturnType<typeof metadata>[] | undefined, tree, truncated: false };
   let remaining = 16384 - Buffer.byteLength(JSON.stringify(result));
   function append<T>(list: T[], item: T) {
     remaining -= Buffer.byteLength(JSON.stringify(item)) + (list.length ? 1 : 0);
@@ -25,6 +28,14 @@ function preview(db: DatabaseSync, user: Viewer, session_id: string, base_rev: n
   }
   for (const ws of workspaceRows(db,user)) {
     if (!append(workspaces, ws)) return result;
+  }
+  const helpers = selectHelpers(db,user);
+  result.truncated = helpers.truncated;
+  if (helpers.items.length) {
+    remaining -= Buffer.byteLength(',"helpers":[]');
+    if (remaining < 0) return { ...result, truncated: true };
+    result.helpers = [];
+    for (const item of helpers.items) if (!append(result.helpers,metadata(db,item))) return result;
   }
   const paths = db.prepare(`
     SELECT path FROM current_files WHERE workspace_id = (SELECT id FROM workspaces WHERE name = ?)
@@ -49,17 +60,26 @@ function budget(name: string, fallback: number) {
 }
 
 export function codeMode(db: DatabaseSync, dataDir: string, previewTask: boolean) {
+  const maxRuns = budget("INF8N_MAX_CONCURRENT_RUNS",2);
+  if (!/^\d+$/.test(process.env.INF8N_MAX_CONCURRENT_RUNS ?? "2") || maxRuns > 64)
+    throw new Error("Invalid INF8N_MAX_CONCURRENT_RUNS");
   const maxBytes = budget("INF8N_MAX_STAGING_BYTES", 32 * 1024 * 1024);
   const maxSessions = budget("INF8N_MAX_SESSIONS", 256);
+  const probes = probeQueue(db,dataDir);
   const ttl = 24 * 60 * 60 * 1000;
   const activeRuns = new Map<string, { currentBytes: number }>();
   const active = db.prepare("SELECT 1 FROM active_tokens WHERE id = ?");
+  function inactive(column: "id" | "session_id") {
+    const ids = [...activeRuns.keys()];
+    const condition = ids.length ? column+" NOT IN ("+ids.map(()=>"?").join(",")+")" : "1";
+    return {condition,ids};
+  }
   function sweep() {
     const now = Date.now();
-    const [first, second] = activeRuns.keys();
-    db.prepare(`DELETE FROM sessions WHERE id NOT IN (?,?)
+    const {condition,ids} = inactive("id");
+    db.prepare(`DELETE FROM sessions WHERE ${condition}
       AND (expires_at <= ? OR token_id NOT IN (SELECT id FROM active_tokens))`)
-      .run(first ?? "", second ?? "", now);
+      .run(...ids,now);
     db.prepare(`DELETE FROM idempotency_keys WHERE created_at <= ?
       OR token_id NOT IN (SELECT id FROM active_tokens)`).run(now - receiptTTL);
   }
@@ -67,8 +87,8 @@ export function codeMode(db: DatabaseSync, dataDir: string, previewTask: boolean
     const sum = `SELECT sum(128 + octet_length(workspace) + octet_length(path)
       + coalesce(octet_length(bytes),0)) AS n FROM session_staging`;
     // A local grant update can delete persisted drafts during a run.
-    const [first, second] = activeRuns.keys();
-    let total = Number(db.prepare(sum + " WHERE session_id NOT IN (?,?)").get(first ?? "", second ?? "")!.n);
+    const {condition,ids} = inactive("session_id");
+    let total = Number(db.prepare(sum + " WHERE "+condition).get(...ids)!.n);
     const persisted = db.prepare(sum + " WHERE session_id=?");
     for (const [sid, run] of activeRuns) total += Math.max(Number(persisted.get(sid)!.n), run.currentBytes);
     return total;
@@ -116,7 +136,7 @@ export function codeMode(db: DatabaseSync, dataDir: string, previewTask: boolean
       throw new ApiError(410, "SESSION_EXPIRED");
     }
     if (busy) throw new ApiError(409, "SESSION_BUSY");
-    if (activeRuns.size >= 2) throw new ApiError(503, "SERVER_BUSY");
+    if (activeRuns.size >= maxRuns) throw new ApiError(503, "SERVER_BUSY");
     const snapshot: Snapshot = { baseRev: Number(session.base_rev), changes: new Map() };
     let bytes = 0;
     for (const row of db.prepare(`SELECT workspace_id AS workspaceId, workspace, path, type, bytes,
@@ -126,6 +146,7 @@ export function codeMode(db: DatabaseSync, dataDir: string, previewTask: boolean
       snapshot.changes.set(key(entry), entry);
       bytes += charge(entry);
     }
+    const helpers = selectHelpers(db,user,snapshot.baseRev).items.map(({workspace,name}) => ({workspace,name}));
     const reservation = { currentBytes: bytes };
     activeRuns.set(session_id, reservation);
     const save = () => transaction(db, () => {
@@ -141,7 +162,7 @@ export function codeMode(db: DatabaseSync, dataDir: string, previewTask: boolean
         Number(user.role === "admin"), e.workspaceId, user.id, e.workspaceId);
     });
     try {
-      const result = await execute(dataDir, code, signal, log, { sessionId: session_id, ttl, methods: [...registry(db,user).routes.keys()], database: db.location(), tokenId: user.id, snapshot, maxBytes },
+      const result = await execute(dataDir, code, signal, log, probes.probe, helpers, { sessionId: session_id, ttl, methods: [...registry(db,user).routes.keys()], database: db.location(), tokenId: user.id, snapshot, maxBytes },
         update => {
           if ("rebased" in update) {
             snapshot.baseRev = update.rebased.baseRev;
@@ -181,5 +202,11 @@ export function codeMode(db: DatabaseSync, dataDir: string, previewTask: boolean
       }
     }
   }
-  return { start, run, close: () => clearInterval(timer) };
+  return { start, run, probe:probes.probe,
+    probeRevision: (rev:number) => probes.probe(probeWorkspaces(db,rev),rev),
+    async close() {
+      clearInterval(timer);
+      await probes.close();
+    },
+  };
 }
