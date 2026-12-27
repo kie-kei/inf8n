@@ -133,14 +133,18 @@ test("local mutations survive backup; broken audit does not hide a new secret", 
   assert.notEqual(local("update","2","--grants","[]","--name","x").status,0);
   const update = local("update","2","--grants",'[{"workspace":"default","access":"rw","publish":true}]');
   assert.equal(update.status,0,update.stderr);
+  const doomed = JSON.parse(local("create","--role","reader","--name","doomed").stdout);
+  assert.equal(local("revoke",String(doomed.id)).status,0);
   assert.equal(invokeCli(["backup","--data-dir",dir,"--output",output]).status,0);
   const server = await serve(t,output);
   const get = async (path:string,token:string) => (await fetch(server.url+"/api/"+path,{headers:{authorization:"Bearer "+token}})).json();
   assert.equal((await get("workspaces",agentToken)).workspaces[0].publish,true);
   const {events} = await get("audit",adminToken);
-  assert.deepEqual(events.map((a:{event:string})=>a.event),["token_update","token_create"]);
+  assert.deepEqual(events.map((a:{event:string})=>a.event),["token_revoke","token_create","token_update","token_create"]);
   assert.equal(events[0].transport,"local");
-  assert.equal(events[0].details.grantCount,1);
+  assert.equal(events[0].details.targetTokenId,doomed.id);
+  assert.equal(events[2].transport,"local");
+  assert.equal(events[2].details.grantCount,1);
   const db = openStorage(dir);
   db.exec("DROP TABLE audit_events");
   db.close();
@@ -321,4 +325,30 @@ test("grant changes preserve other writable drafts and orphaned workspace confli
   assert.deepEqual(await a.run("return sdk.status().items.map(e=>[e.workspace,e.conflictReason??null])"),
     [["deleted","workspace_replaced"],["keep",null]]);
   assert.equal(await a.run('sdk.unstage("deleted","a"); return sdk.commit("save").changed'),1);
+});
+
+test("server errors after body read audit as INTERNAL_ERROR; deleteWorkspace clears capabilities; auth is required", async t => {
+  const dir = tempDir(t);
+  const {adminToken} = initWithAgent(dir);
+  const server = await serve(t,dir);
+  assert.equal((await fetch(server.url+"/api/audit")).status,401);
+  assert.equal((await fetch(server.url+"/api/tokens?id=2",{method:"PUT",body:'{"grants":[]}'})).status,401);
+  const api = (route:string,method="GET",body?:unknown) => fetch(server.url+"/api/"+route,{
+    method,headers:{authorization:"Bearer "+adminToken,"content-type":"application/json"},
+    body:body===undefined?undefined:JSON.stringify(body),
+  });
+  assert.equal((await api("workspaces","POST",{name:"ephemeral"})).status,201);
+  assert.equal((await api("tokens?id=2","PUT",{grants:[{workspace:"ephemeral",access:"rw",publish:true}]})).status,200);
+  assert.equal((await api("workspaces?name=ephemeral","DELETE")).status,200);
+  const db = new DatabaseSync(join(dir,"inf8n.sqlite"));
+  try {
+    assert.equal(db.prepare("SELECT count(*) AS n FROM token_capabilities WHERE token_id=2").get()?.n,0);
+    db.exec("CREATE TRIGGER fail_start BEFORE INSERT ON sessions BEGIN SELECT RAISE(ABORT,'boom'); END;");
+    const failed = await api("start","POST",{task:"after-body"});
+    assert.equal(failed.status,500);
+    assert.deepEqual(await failed.json(),{error:"INTERNAL_ERROR"});
+    db.exec("DROP TRIGGER fail_start;");
+  } finally { db.close(); }
+  const {events:[row]} = await (await api("audit?event=start")).json();
+  assert.equal(row.status,"INTERNAL_ERROR");
 });

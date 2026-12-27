@@ -83,7 +83,7 @@ export function createApi(db: DatabaseSync, dataDir: string) {
     res.once("finish", finish);
     try { return await fn(); }
     catch (error) {
-      if (!recorded) failed(log,error,req.destroyed || res.destroyed);
+      if (!recorded) failed(log,error,(req.destroyed && !req.complete) || res.destroyed);
       throw error;
     } finally {
       res.off("finish", finish);
