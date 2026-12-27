@@ -95,7 +95,7 @@ async function main() {
     console.log(JSON.stringify({ url: `http://127.0.0.1:${address.port}` }));
   } catch (error) {
     try {
-      if (server) server.close();
+      if (server) await new Promise<void>(resolve => server!.close(() => resolve()));
       else db?.close();
     } finally { releaseLock(); }
     throw error;

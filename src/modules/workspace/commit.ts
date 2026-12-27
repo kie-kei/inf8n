@@ -3,7 +3,7 @@ import { blobsFor, storeBytes, syncDirectory } from "../../infrastructure/cas.ts
 import { authenticate, authorize, checkPathPolicy } from "../access/index.ts";
 import { checkPathConflicts, latestFile } from "./files.ts";
 import { changes, conflictPage } from "./status.ts";
-import { receipt, sha256 } from "../../infrastructure/idempotency.ts";
+import { receipt, sha256, validateKey } from "../../infrastructure/idempotency.ts";
 import { transaction } from "../../infrastructure/storage.ts";
 import { applyRevision, beginRevision } from "./revisions.ts";
 import type { Snapshot } from "./staging.ts";
@@ -17,6 +17,7 @@ export function commit(db: DatabaseSync, snapshot: Snapshot, tokenId: number, me
                        beforeCommit: (rev: number) => void, idempotencyKey?: unknown) {
   input(typeof message === "string" && message.trim() && message.isWellFormed() && !message.includes("\0"));
   if (Buffer.byteLength(message) > 8192) throw new ApiError(413,"MESSAGE_LIMIT");
+  validateKey(idempotencyKey);
   return transaction(db, () => {
     authenticate(db, tokenId);
     const conflicts = changes(db, snapshot, tokenId).filter(c => c.conflict).map(c => c.versions);

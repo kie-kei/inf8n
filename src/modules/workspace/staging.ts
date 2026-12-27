@@ -124,7 +124,8 @@ export function editFile(db: DatabaseSync, snapshot: Snapshot, tokenId: number, 
   const entry: Entry = { workspaceId, workspace, path, bytes: null, type: null };
   if (method === "delete") {
     input(args.length === 2);
-    const exists = snapshot.changes.has(id) ? snapshot.changes.get(id)?.bytes : base?.hash;
+    const staged = snapshot.changes.get(id);
+    const exists = staged ? (staged.bytes || (staged.unresolvedConflict && base?.hash)) : base?.hash;
     if (!exists) throw new ApiError(404, "NOT_FOUND");
     const update = stageEntry(db, snapshot, entry);
     return { updates: [update], result: base?.hash ? { path, type: null, size: null } : { path, deleted: true } };

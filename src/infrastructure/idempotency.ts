@@ -8,10 +8,15 @@ export function sha256(data: string | Uint8Array) {
   return createHash("sha256").update(data).digest("hex");
 }
 
+export function validateKey(key: unknown): asserts key is string | undefined {
+  if (key === undefined) return;
+  input(typeof key === "string" && key.length <= 128 && key.trim() && key.isWellFormed() && !/\p{Cc}/u.test(key));
+}
+
 // Lookup and insertion share the caller's write transaction.
 export function receipt(db: DatabaseSync, tokenId: number, operation: "commit" | "publish", key: unknown) {
   if (key === undefined) return;
-  input(typeof key === "string" && key.length <= 128 && key.trim() && key.isWellFormed() && !/\p{Cc}/u.test(key));
+  validateKey(key);
   const scope = [tokenId, operation, key];
   db.prepare(`DELETE FROM idempotency_keys WHERE token_id=? AND operation=? AND key=? AND created_at<=?`)
     .run(...scope, Date.now() - receiptTTL);

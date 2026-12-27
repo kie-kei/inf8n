@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { existsSync, readdirSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
+import { once } from "node:events";
+import { DatabaseSync } from "node:sqlite";
+import { existsSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { initWithAgent, invokeCli, serve, tempDir, serverClock } from "./harness.ts";
 import { sdkServer } from "./sdk-harness.ts";
@@ -54,6 +57,15 @@ test("exclusive serve lock survives contention but recovers from SIGKILL", async
   await server.crash();
   await (await serve(t,dir)).stop();
   assert.ok(!existsSync(join(dir,".serve.lock")));
+  writeFileSync(join(dir,".serve.lock"),"corrupt");
+  await (await serve(t,dir)).stop();
+  const occupied = createServer();
+  occupied.listen(0,"127.0.0.1");
+  await once(occupied,"listening");
+  t.after(() => occupied.close());
+  const port = (occupied.address() as { port: number }).port;
+  assert.equal(invokeCli(["serve","--data-dir",dir,"--port",String(port)]).status,1);
+  assert.ok(!existsSync(join(dir,".serve.lock")));
 });
 
 test("live backup restores historical blobs and private drafts, never publishes corrupt snapshots", async t => {
@@ -66,29 +78,43 @@ test("live backup restores historical blobs and private drafts, never publishes 
     return JSON.parse(p.stdout);
   };
   const id = cli(server.url,"start").session_id;
-  cli(server.url,"run",id,`
-    sdk.write("default","a","old");sdk.commit("old");
-    sdk.write("default","a","new");sdk.commit("new");
+  const pub = cli(server.url,"run",id,`
+    sdk.write("default","a.md","# old");sdk.commit("old");
+    sdk.write("default","a.md","# new");sdk.commit("new",{idempotencyKey:"k1"});
+    const link = sdk.publish("default","a.md",undefined,{idempotencyKey:"p1"});
     sdk.writeBase64("default","draft","/w==");
-  `);
+    return link;
+  `).result;
   const backup = (dest:string) => invokeCli(["backup","--data-dir",dir,"--output",dest]);
   const result = backup(output);
   assert.equal(result.status,0,result.stderr);
-  assert.equal(JSON.parse(result.stdout).blobBytes,6);
+  assert.equal(JSON.parse(result.stdout).blobBytes,10);
   assert.deepEqual(readdirSync(output).sort(),["blobs","inf8n.sqlite"]);
   assert.equal(backup(output).status,1);
   assert.equal(backup(join(dir,"inside")).status,1);
+  assert.equal(backup(join(parent,"missing-parent","out")).status,1);
+  assert.ok(!existsSync(join(parent,"missing-parent")));
   const copy = await serve(t,output);
   assert.deepEqual(cli(copy.url,"run",id,
-    'return [sdk.readAt("default","a",1),sdk.read("default","a"),sdk.readBase64("default","draft")]').result,
-    ["old","new","/w=="]);
+    'const draft=sdk.readBase64("default","draft");sdk.unstage("default","draft");return [sdk.readAt("default","a.md",1),sdk.read("default","a.md"),draft,sdk.search("new").items.length,sdk.publish("default","a.md",undefined,{idempotencyKey:"p1"}).slug,sdk.commit("new",{idempotencyKey:"k1"}).rev]').result,
+    ["# old","# new","/w==",1,pub.slug,2]);
   await server.stop();
   const blobs = join(dir,"blobs");
-  writeFileSync(join(blobs,readdirSync(blobs)[0]!),"bad");
+  const firstBlob = readdirSync(blobs)[0]!;
+  writeFileSync(join(blobs,firstBlob),"bad");
   const bad = join(parent,"broken");
   assert.equal(backup(bad).status,1);
   assert.ok(!existsSync(bad));
   assert.ok(!readdirSync(parent).some(name=>name.startsWith(".inf8n-backup-")));
+  rmSync(join(blobs,firstBlob));
+  symlinkSync(join(dir,"inf8n.sqlite"),join(blobs,firstBlob));
+  assert.equal(backup(join(parent,"symlink-bad")).status,1);
+  const v1Dir = join(parent,"v1"), v1Out = join(parent,"v1-backup");
+  assert.equal(invokeCli(["init","--data-dir",v1Dir]).status,0);
+  assert.equal(invokeCli(["backup","--data-dir",v1Dir,"--output",v1Out]).status,0);
+  const v1Db = new DatabaseSync(join(v1Dir,"inf8n.sqlite"),{readOnly:true});
+  assert.equal(Number(v1Db.prepare("PRAGMA user_version").get()?.user_version),1);
+  v1Db.close();
 });
 
 test("unstage prefers the live workspace over an orphan with the same path", async t => {
@@ -147,4 +173,48 @@ test("expired receipts allow key reuse both on lookup and after a sweep", async 
   clock.shift(7 * 86400_000);
   assert.notEqual(await publish(),slug);
   assert.equal((await (await start()).run(save)).rev,2);
+});
+
+test("delete resolves conflicted tombstones and commit validates idempotencyKey before OCC_CONFLICT", async t => {
+  const {start} = await sdkServer(t);
+  const a = await start(), b = await start();
+  await a.run('sdk.write("default","a","v1"); sdk.commit("init",{idempotencyKey:"k1"}); sdk.delete("default","a"); sdk.write("default","a/b","child")');
+  await b.run('sdk.rebase(); sdk.write("default","a","v2"); sdk.commit("edit")');
+  const rebased = await a.run("return sdk.rebase()");
+  assert.equal(rebased.conflicts[0].conflictReason,"modified");
+  await a.run('sdk.write("default","temp","draft"); sdk.commit("bad",{idempotencyKey:123})',"INVALID_PARAMETER");
+  await a.run('sdk.read("default","temp")',"NOT_FOUND");
+  await a.run('sdk.commit("init",{idempotencyKey:"k1"})',"OCC_CONFLICT");
+  assert.equal(await a.run('sdk.delete("default","a"); return sdk.commit("resolve").changed'),2);
+});
+
+test("publish receipts scope by workspaceId and base_rev; busy sessions stay opaque; unstage frees quota", async t => {
+  const {start,api,agent} = await sdkServer(t,{INF8N_MAX_STAGING_BYTES:"900"});
+  assert.equal((await api("workspaces","POST",{name:"temp"})).status,201);
+  const admin = await start();
+  await admin.run('sdk.write("temp","a.md","# One"); sdk.commit("v1")');
+  const first = await admin.run('return sdk.publish("temp","a.md",undefined,{idempotencyKey:"p1"})');
+  assert.equal((await api("publications?slug="+first.slug,"DELETE")).status,200);
+  assert.deepEqual(await admin.run('return sdk.publish("temp","a.md",undefined,{idempotencyKey:"p1"})'),first);
+  await admin.run('sdk.write("temp","b.md","# Two"); sdk.commit("v2")');
+  await admin.run('sdk.publish("temp","a.md",undefined,{idempotencyKey:"p1"})',"IDEMPOTENCY_CONFLICT");
+  await admin.run('sdk.delete("temp","a.md"); sdk.delete("temp","b.md"); sdk.commit("clear")');
+  assert.equal((await api("workspaces?name=temp","DELETE")).status,200);
+  assert.equal((await api("workspaces","POST",{name:"temp"})).status,201);
+  assert.equal((await api("publish","POST",{workspace:"temp",path:"a.md",rev:1,idempotencyKey:"p1"})).status,409);
+  assert.equal((await api("publish","POST",{workspace:"missing",path:"../bad",rev:1,idempotencyKey:"p2"})).status,404);
+  await admin.run('sdk.write("default","big","x".repeat(650))');
+  await admin.run('sdk.write("default","more","y".repeat(650))',"STAGING_LIMIT");
+  assert.equal(await admin.run('sdk.unstage("default","big"); sdk.write("default","more","y".repeat(650)); return sdk.status().items[0].path'),"more");
+  const controller = new AbortController();
+  const busyRun = admin.run("for(;;){await 1;}",undefined,controller.signal).catch(()=>{});
+  try {
+    await new Promise(r=>setTimeout(r,200));
+    const probe = await api("run","POST",{session_id:admin.session_id,code:"return 1"},agent);
+    assert.equal(probe.status,410);
+    assert.equal((await probe.json()).error,"SESSION_EXPIRED");
+  } finally {
+    controller.abort();
+    await busyRun;
+  }
 });

@@ -25,7 +25,7 @@
 
 Пять `index.ts` явно перечисляют именованные экспорты для внешних потребителей:
 
-- **Access** — authenticate, authorize, requireAdmin, adminWrite, workspaceRows, listWorkspaces, createWorkspace, createToken, listTokens, revokeToken, listRules, replaceRules, checkPathPolicy.
+- **Access** — authenticate, authorize, requireAdmin, adminWrite, workspaceRows, listWorkspaces, createWorkspace, deleteWorkspace, createToken, listTokens, revokeToken, listRules, replaceRules, checkPathPolicy.
 - **Workspace** — readFile, changeFile, tree, versionAuthor, history, revisionDetails, isRevision, readAt, rollback, headRevision, status, diff, commit, rebase, unstage, navigate, key, charge, editFile, editStaged, visibleFile, fileLines, needsOverlay, resetOverlay; типы Entry и Snapshot. Не публиковать внутренние шаги записи ревизии.
 - **Search** — search, scan. Учитывает видимость и несохранённые изменения через Workspace.
 - **Publications** — publish, publications, publication, revokePublication.

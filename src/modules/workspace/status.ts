@@ -2,6 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { authorize } from "../access/index.ts";
 import { latestFile } from "./files.ts";
 import { options, page } from "../../shared/pages.ts";
+import { outputLimit } from "../../shared/limits.ts";
 import { key, type Snapshot } from "./staging.ts";
 import { unifiedDiff } from "./hunks.ts";
 import { fileLines } from "./lines.ts";
@@ -13,7 +14,7 @@ function compare(a: string, b: string) {
 
 export function conflictPage(conflicts: unknown[]) {
   if (!conflicts.length) return { conflicts, truncated: false };
-  const first = Buffer.byteLength(JSON.stringify(conflicts[0])) + 1 > 1024 * 1024 - 256
+  const first = Buffer.byteLength(JSON.stringify(conflicts[0])) + 1 > outputLimit - 256
     ? { items: [], truncated: true } : page(conflicts, 50, 0);
   return { conflicts: first.items, truncated: first.truncated };
 }
