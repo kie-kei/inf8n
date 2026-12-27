@@ -251,7 +251,7 @@ test("two simultaneous runs stay responsive, reject overlap, cancel and release 
 });
 
 test("external deadline stops a CPU loop and a continuous RPC loop, next run succeeds", async t => {
-  const { start, run, server } = await setup(t);
+  const { start, run, server, admin } = await setup(t);
   const a = await start(), b = await start();
   const began = performance.now();
   const jobs = [run(a.session_id, "while (true) {}"), run(b.session_id, `
@@ -267,6 +267,11 @@ test("external deadline stops a CPU loop and a continuous RPC loop, next run suc
   }
   const elapsed = performance.now() - began;
   assert.ok(elapsed >= 9500 && elapsed < 14000, "deadline: " + elapsed);
+  const response = await fetch(server.url+"/api/audit?status=TIMEOUT&sessionId="+b.session_id,
+    {headers:{authorization:"Bearer "+admin}});
+  const {events:[log]} = await response.json();
+  assert.equal(log.committedRev,1);
+  assert.equal(log.reads[0].m,"diff");
   assert.equal((await run(a.session_id, "return sdk.help()")).status, 200);
 });
 

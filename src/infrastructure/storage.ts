@@ -109,6 +109,61 @@ const migrations = [
       PRIMARY KEY (token_id, operation, key)
     ) STRICT;
     CREATE INDEX idempotency_by_created ON idempotency_keys(created_at);`,
+  `CREATE TABLE token_capabilities (
+      token_id INTEGER NOT NULL REFERENCES tokens(id) ON DELETE CASCADE,
+      workspace_id INTEGER NOT NULL REFERENCES workspace_records(id),
+      capability TEXT NOT NULL CHECK (capability IN ('publish')),
+      PRIMARY KEY (token_id, workspace_id, capability)
+    ) STRICT;
+
+    INSERT INTO token_capabilities(token_id, workspace_id, capability)
+      SELECT g.token_id, g.workspace_id, 'publish'
+      FROM workspace_grants g
+      JOIN tokens t ON t.id = g.token_id
+      WHERE g.can_publish = 1 AND g.access = 'rw' AND t.role = 'agent';
+
+    CREATE TABLE workspace_grants_new (
+      token_id INTEGER NOT NULL REFERENCES tokens(id) ON DELETE CASCADE,
+      workspace_id INTEGER NOT NULL REFERENCES workspace_records(id),
+      access TEXT NOT NULL CHECK (access IN ('ro', 'rw')),
+      PRIMARY KEY (token_id, workspace_id)
+    ) STRICT;
+
+    INSERT INTO workspace_grants_new(token_id, workspace_id, access)
+      SELECT token_id, workspace_id, access FROM workspace_grants;
+    DROP TABLE workspace_grants;
+    ALTER TABLE workspace_grants_new RENAME TO workspace_grants;
+
+    CREATE TABLE audit_events (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      ts INTEGER NOT NULL,
+      event TEXT NOT NULL CHECK (
+        event IN ('start', 'run', 'push', 'pull', 'token_create', 'token_update', 'token_revoke')
+      ),
+      transport TEXT NOT NULL CHECK (transport IN ('rest', 'mcp', 'local')),
+      token_id INTEGER REFERENCES tokens(id),
+      token_name TEXT,
+      session_id TEXT,
+      duration_ms INTEGER NOT NULL,
+      status TEXT NOT NULL,
+      error_name TEXT,
+      source_bytes INTEGER,
+      output_bytes INTEGER,
+      rpc_count INTEGER,
+      committed_rev INTEGER,
+      task_present INTEGER CHECK (task_present IS NULL OR task_present IN (0, 1)),
+      task_bytes INTEGER,
+      task_preview TEXT,
+      methods_json TEXT,
+      rpc_errors_json TEXT,
+      reads_json TEXT,
+      reads_truncated INTEGER CHECK (reads_truncated IS NULL OR reads_truncated IN (0, 1)),
+      details_json TEXT
+    ) STRICT;
+    CREATE INDEX audit_by_ts ON audit_events(ts DESC, id DESC);
+    CREATE INDEX audit_by_token ON audit_events(token_id, id DESC);
+    CREATE INDEX audit_by_session ON audit_events(session_id, id DESC);
+    CREATE INDEX audit_by_event ON audit_events(event, id DESC);`,
 ];
 export const currentSchemaVersion = migrations.length + 1;
 

@@ -40,6 +40,13 @@ test("container admin CLI uses REST, protects credentials and manages grants", a
   assert.ok(!list.stdout.includes(issued.token));
   assert.deepEqual(json("tree", "research").files, []);
   assert.ok(Array.isArray(json("history", "--limit", "10").revisions));
+  const id = String(issued.id);
+  for (const flags of [[],["--publish","research"],["--clear","--ro","default"]])
+    assert.notEqual(run(["token","update",id,...flags]).status,0);
+  assert.match(run(["token","update",id,"--clear"]).stdout,/name: analyst[\s\S]*grants: —/);
+  assert.match(run(["token","update",id,"--rw","default","--publish","default"]).stdout,/default:rw\+publish/);
+  assert.match(run(["audit","--event","token_update","--limit","1"]).stdout,/targetName.*analyst[\s\S]*More: --offset 1/);
+  assert.equal(json("audit","--event","token_update","--status","ok").events.length,2);
   assert.equal(json("token", "revoke", String(issued.id)).revoked, true);
   assert.doesNotMatch(run(["token", "list"]).stdout, /analyst/);
   assert.deepEqual(json("workspace", "delete", "research"), { name: "research", deleted: true });

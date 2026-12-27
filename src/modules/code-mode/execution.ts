@@ -1,3 +1,4 @@
+import type { AuditEntry } from "../../infrastructure/audit.ts";
 import { once } from "node:events";
 import { Worker } from "node:worker_threads";
 import { spawn } from "node:child_process";
@@ -42,7 +43,7 @@ interface RpcOwner {
   maxBytes: number;
 }
 
-export async function execute(dataDir: string, code: string, signal: AbortSignal, owner: RpcOwner, stage: (change: Update) => void) {
+export async function execute(dataDir: string, code: string, signal: AbortSignal, log: AuditEntry, owner: RpcOwner, stage: (change: Update) => void) {
   const deadline = performance.now() + timeoutMs;
   const child = launch(dataDir);
   const pending = new AbortController();
@@ -99,6 +100,15 @@ export async function execute(dataDir: string, code: string, signal: AbortSignal
           // Synchronous in the guest, but never block the timer or HTTP on SQLite.
           worker.postMessage(text);
           const [response] = await once(worker, "message", { signal: pending.signal });
+          const {method,read,createdRev,...location} = response.trace;
+          log.rpcCount++;
+          if (method) log.methods[method] = (log.methods[method] ?? 0) + 1;
+          if (location.err) log.rpcErrors[location.err] = (log.rpcErrors[location.err] ?? 0) + 1;
+          if (createdRev !== undefined) log.committedRev = createdRev;
+          if (read) {
+            if (log.reads.length < 32) log.reads.push({m:method,...location});
+            else log.readsTruncated = true;
+          }
           if (response.committed !== undefined) stage({ committed: response.committed });
           Atomics.compareExchange(gate, 0, 1, 0);
           if (failure) throw failure;
@@ -111,7 +121,10 @@ export async function execute(dataDir: string, code: string, signal: AbortSignal
           child.stdin.write(frame(kind.reply, response.reply));
           continue;
         }
-        if (header[0] === kind.result) return JSON.parse(text);
+        if (header[0] === kind.result) {
+          log.outputBytes = Buffer.byteLength(text);
+          return JSON.parse(text);
+        }
         if (header[0] === kind.diagnostic) throw new ApiError(422, "SCRIPT_ERROR", JSON.parse(text));
         if (header[0] === kind.error && text === "SCRIPT_ERROR") {
           throw new ApiError(422, text, {name:"Error",message:"Script did not complete"});

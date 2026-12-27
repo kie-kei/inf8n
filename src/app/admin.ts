@@ -68,6 +68,8 @@ const commands = new Map([
   ["workspace delete", "NAME"],
   ["token list", "  Show active tokens and grants"],
   ["token create", "NAME --role admin|agent|reader [--rw WS] [--ro WS] [--publish WS]\n    Repeat grant flags for multiple workspaces. --publish requires matching --rw."],
+  ["token update", "ID (--clear | [--rw WS] [--ro WS] [--publish WS])  Replace all grants"],
+  ["audit", "[--event EVENT] [--token ID] [--session ID] [--status STATUS] [--since MS] [--limit N] [--offset N]"],
   ["token revoke", "ID  Revoke by numeric ID (irreversible)"],
   ["tree", `WORKSPACE ${page}`],
   ["history", page],
@@ -76,7 +78,7 @@ const commands = new Map([
 function help(topic: string) {
   const lines = [...commands].filter(([name]) => !topic || name === topic || name.startsWith(topic + " "));
   if (!lines.length) throw new Error(`Unknown command: ${topic}. Try inf8n --help`);
-  const examples = ["login", "whoami", "workspace create research", "workspace list", "token create analyst --role agent --rw research --ro default", "token list --json", "token revoke 42", "tree research", "history --limit 10", "logout"];
+  const examples = ["login", "whoami", "workspace create research", "workspace list", "token create analyst --role agent --rw research --ro default", "token list --json", "token update 42 --rw research --publish research", "token update 42 --clear", "audit --event run --limit 10", "token revoke 42", "tree research", "history --limit 10", "logout"];
   return ["Usage (add --json for machine-readable output):", ...lines.map(([name, usage]) => `  inf8n ${name} ${usage}`),
     "", "Examples:", ...examples.filter(line => line.startsWith(topic)).map(line => "  inf8n " + line),
     "", `INF8N_URL (default ${local}), INF8N_TOKEN (instead of saved credentials)`].join("\n");
@@ -93,17 +95,31 @@ async function execute(command: string, args: string[]) {
     });
     return response.json();
   }
-  if (command === "token create") {
+  if (command === "audit") {
+    const {positionals,values} = parseArgs({args,allowPositionals:true,options:{
+      event:str,token:str,session:str,status:str,since:str,limit:str,offset:str,
+    }});
+    if (positionals.length) return usage();
+    const {token,session,...params} = values;
+    return api("audit",{...params,tokenId:token,sessionId:session});
+  }
+  if (command === "token create" || command === "token update") {
     const { positionals, values } = parseArgs({ args, allowPositionals: true, options: {
-      role: str, rw: many, ro: many, publish: many,
+      role: str, clear: {type:"boolean"}, rw: many, ro: many, publish: many,
     } });
     const [name] = positionals;
     const { role, rw = [], ro = [], publish = [] } = values;
-    if (!name || positionals.length !== 1 || !role || publish.some(ws => !rw.includes(ws))) return usage();
+    if (!name || positionals.length !== 1 || publish.some(ws => !rw.includes(ws))) return usage();
     const grants = [
       ...rw.map(workspace => ({ workspace, access: "rw", publish: publish.includes(workspace) })),
       ...ro.map(workspace => ({ workspace, access: "ro" })),
     ];
+    if (command === "token update") {
+      if (!/^\d+$/.test(name) || !Number.isSafeInteger(Number(name)) || Number(name)<1 ||
+          role !== undefined || !!values.clear === !!grants.length) return usage();
+      return api("tokens", {id:name}, "PUT", {grants});
+    }
+    if (!role || values.clear) return usage();
     return api("tokens", {}, "POST", { name, role, grants });
   }
   if (command === "workspace list" || command === "history" || command === "tree") {
@@ -137,11 +153,12 @@ function format(data: Record<string, unknown>): string {
     if (Array.isArray(item)) return item.map(value).join(", ") || "—";
     if (item && typeof item === "object") {
       if ("workspace" in item && "access" in item) return `${value(item.workspace)}:${value(item.access)}${"publish" in item && item.publish ? "+publish" : ""}`;
-      return Object.entries(item).map(([k, v]) => `${k}: ${value(v)}`).join("  ");
+      return Object.entries(item).map(([k, v]) => `${k}: ${["methods","rpcErrors","reads","details"].includes(k) ? JSON.stringify(v) : value(v)}`).join("  ");
     }
     return String(item).replace(/\p{Cc}/gu, "?");
   }
-  const rows = Object.values(data).find(Array.isArray);
+  const rows = ["workspaces","tokens","files","revisions","changes","events","publications"]
+    .map(key=>data[key]).find(Array.isArray);
   if (!rows) return Object.entries(data).map(([k, v]) => `${k}: ${value(v)}`).join("\n");
   const more = data.nextOffset == null ? "" : `\nMore: --offset ${data.nextOffset}`;
   return (rows.map(value).join("\n") || "(empty)") + more;

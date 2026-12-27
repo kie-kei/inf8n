@@ -84,11 +84,15 @@ const modules = [
   },
 ] as const;
 
+export const knownMethods = new Set<string>(modules.flatMap(m => [...m.methods]));
+
 export function registry(db: DatabaseSync, user: ReturnType<typeof authenticate>) {
   const admin = user.role === "admin";
   const grants = user.role === "agent" && db.prepare(`
-    SELECT max(access='rw') AS writable, max(access='rw' AND can_publish) AS publish
-    FROM workspace_grants WHERE token_id=?
+    SELECT max(access='rw') AS writable, max(access='rw' AND c.capability IS NOT NULL) AS publish
+    FROM workspace_grants g LEFT JOIN token_capabilities c
+      ON c.token_id=g.token_id AND c.workspace_id=g.workspace_id AND c.capability='publish'
+    WHERE g.token_id=?
   `).get(user.id);
   const allowed = {
     read: true, admin,

@@ -10,7 +10,8 @@ import { publish } from "../publications/index.ts";
 import { readView } from "../../infrastructure/storage.ts";
 import { scan, search } from "../search/index.ts";
 import { authenticate, authorize, listWorkspaces } from "../access/index.ts";
-import { registry } from "./manual.ts";
+import { clip } from "../../infrastructure/audit.ts";
+import { registry, knownMethods } from "./manual.ts";
 import { options } from "../../shared/pages.ts";
 import { rpcLimit } from "../../shared/limits.ts";
 import { ApiError, filePath, input, object } from "../../shared/validation.ts";
@@ -43,11 +44,34 @@ function checkTextSize(value: string) {
   if (size > rpcLimit) throw new ApiError(413,"RPC_LIMIT");
 }
 
+const reads = new Set(["workspaces","tree","ls","find","grep","search","outline","readSection",
+  "readLines","read","readBase64","readAt","history","status","diff"]);
+
+function readLocation(method:string, args:unknown[]) {
+  if (!reads.has(method) || ["workspaces","history","status"].includes(method) ||
+      (method === "diff" && args.length < 2)) return {};
+  let [ws,path] = args;
+  if (["search","grep","find"].includes(method)) {
+    const opts = args[1] as {workspace?:unknown;prefix?:unknown} | undefined;
+    ws = opts?.workspace;
+    path = opts?.prefix;
+  }
+  const location:{ws?:string;path?:string} = {};
+  try {
+    if (typeof ws === "string" && ws.isWellFormed()) {
+      authorize(db,workerData.tokenId,ws,"read");
+      location.ws = clip(ws,160);
+      if (typeof path === "string" && path) location.path = clip(filePath(path),160);
+    }
+  } catch { /* Never include unverified inputs, or change dispatch behavior. */ }
+  return location;
+}
+
 const port = parentPort!;
 const snapshot = workerData.snapshot;
 port.on("message", (text: string) => {
+  let trace = {};
   try {
-    const user = authenticate(db, workerData.tokenId);
     const request = JSON.parse(text);
     object(request, ["method", "args", "undefinedAt"]);
     input(typeof request.method === "string" && Array.isArray(request.args));
@@ -60,21 +84,30 @@ port.on("message", (text: string) => {
         previous = i;
       }
     }
+    if (knownMethods.has(request.method)) trace = {method:request.method,read:reads.has(request.method),
+      ...readLocation(request.method,request.args)};
+    const user = authenticate(db,workerData.tokenId);
     const { result, ...update } = dispatch(user, request.method, request.args);
     if (typeof result === "string") checkTextSize(result);
     const reply = JSON.stringify(result);
     if (Buffer.byteLength(reply) > rpcLimit) throw new ApiError(413, "RPC_LIMIT");
-    port.postMessage({ reply, ...update });
+    const createdRev = "createdRev" in update ? update.createdRev : undefined;
+    port.postMessage({ reply, ...update, trace:{...trace,ok:true,createdRev} });
   } catch (error) {
     if (!(error instanceof ApiError)) throw error;
-    port.postMessage({ status: error.status, error: error.message, details: error.details });
+    port.postMessage({ trace:{...trace,ok:false,err:error.message}, status: error.status, error: error.message, details: error.details });
   }
 });
 
 function dispatch(user: ReturnType<typeof authenticate>, method: string, args: unknown[]) {
   const {routes,topics,manual} = registry(db,user);
   const route = routes.get(method);
-  if (!route) throw new ApiError(403,"FORBIDDEN");
+  if (!route) {
+    // Distinguish removed workspace access from a downgrade during a live run.
+    if (typeof args[0] === "string" && ["publish","write","writeBase64","append","delete","edit","replaceSection","move"].includes(method))
+      authorize(db,user.id,args[0],method === "publish" ? "publish" : "write");
+    throw new ApiError(403,"FORBIDDEN");
+  }
   if (route === "whoami") {
     input(!args.length);
     return { result: { name: user.name, role: user.role } };
@@ -146,12 +179,12 @@ function dispatch(user: ReturnType<typeof authenticate>, method: string, args: u
     return {result:publish(db,user.id,data,{snapshot,beforeCommit})};
   }
   if (route === "commit" || route === "rollback") {
-    let result;
+    let result, createdRev;
     if (method === "commit") {
       input(args.length === 1 || args.length === 2);
       const opts = args[1] === undefined ? {} : args[1];
       object(opts, ["idempotencyKey"]);
-      result = commit(db, snapshot, user.id, args[0], checkpoint, opts.idempotencyKey);
+      ({result,createdRev} = commit(db, snapshot, user.id, args[0], checkpoint, opts.idempotencyKey));
     } else {
       if (user.role !== "admin") throw new ApiError(403,"FORBIDDEN");
       if (snapshot.changes.size) throw new ApiError(409,"STAGING_NOT_EMPTY");
@@ -161,11 +194,12 @@ function dispatch(user: ReturnType<typeof authenticate>, method: string, args: u
       result = rollback(db, user.id, {
         targetRev: args[0], expectedHead: snapshot.baseRev, workspace: opts.workspace,
       }, checkpoint);
+      createdRev = result.rev;
     }
     snapshot.baseRev = Math.max(snapshot.baseRev, result.rev);
     snapshot.changes.clear();
     resetOverlay(db, snapshot);
-    return { result, committed: snapshot.baseRev };
+    return { result, createdRev, committed: snapshot.baseRev };
   }
   if (route === "edit") {
     return editStaged(db, snapshot, user.id, method, args, workerData.maxBytes);

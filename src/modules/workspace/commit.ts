@@ -19,7 +19,17 @@ export function commit(db: DatabaseSync, snapshot: Snapshot, tokenId: number, me
   if (Buffer.byteLength(message) > 8192) throw new ApiError(413,"MESSAGE_LIMIT");
   validateKey(idempotencyKey);
   return transaction(db, () => {
-    authenticate(db, tokenId);
+    const user = authenticate(db, tokenId);
+    // Check inside the write transaction too: grants can change after RPC dispatch.
+    // Deleted workspaces still participate in workspace_replaced conflict reporting.
+    if (user.role !== "admin") {
+      const live = db.prepare("SELECT 1 FROM workspaces WHERE id=?");
+      for (const entry of snapshot.changes.values()) {
+        if (live.get(entry.workspaceId)) authorize(db,tokenId,entry.workspace,"write");
+      }
+      if (!db.prepare("SELECT 1 FROM workspace_grants WHERE token_id=? AND access='rw'").get(tokenId))
+        throw new ApiError(403,"FORBIDDEN");
+    }
     const conflicts = changes(db, snapshot, tokenId).filter(c => c.conflict).map(c => c.versions);
     if (conflicts.some(c => c.unresolvedConflict)) rejectConflicts(conflicts);
     const ticket = receipt(db, tokenId, "commit", idempotencyKey);
@@ -29,10 +39,9 @@ export function commit(db: DatabaseSync, snapshot: Snapshot, tokenId: number, me
       .sort((a,b) => a.workspaceId - b.workspaceId || Buffer.compare(Buffer.from(a.path),Buffer.from(b.path)))
       .map(e => [e.workspaceId,e.path,e.type,e.bytes ? sha256(e.bytes) : null])])) : null;
     if (ticket?.existing) {
-      for (const entry of entries) authorize(db, tokenId, entry.workspace, "write");
       const stored = ticket.replay(hash, messageHash);
       beforeCommit(Math.max(snapshot.baseRev, stored.rev));
-      return stored;
+      return { result: stored, createdRev: undefined };
     }
     if (!entries.length) throw new ApiError(409, "NO_CHANGES");
     if (conflicts.length) rejectConflicts(conflicts);
@@ -60,6 +69,6 @@ export function commit(db: DatabaseSync, snapshot: Snapshot, tokenId: number, me
     const result = { rev, changed: entries.length };
     if (hash) ticket?.save(result, hash, messageHash);
     beforeCommit(rev);
-    return result;
+    return { result, createdRev: rev };
   });
 }

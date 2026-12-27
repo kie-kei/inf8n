@@ -3,7 +3,8 @@ import { backupDirectory } from "./infrastructure/backup.ts";
 import { acquireServerLock } from "./infrastructure/lock.ts";
 import { once } from "node:events";
 import { parseArgs } from "node:util";
-import { requireAdmin, createToken, listTokens, revokeToken } from "./modules/access/index.ts";
+import { recordAudit, tokenMutation, type AuditEntry } from "./infrastructure/audit.ts";
+import { authenticate, requireAdmin, createToken, updateToken, listTokens, revokeToken } from "./modules/access/index.ts";
 import { remote } from "./app/client.ts";
 import { createApi } from "./app/http.ts";
 import { initialize, openStorage } from "./infrastructure/storage.ts";
@@ -21,19 +22,28 @@ function tokenCommand(args: string[]) {
   const [action, id] = positionals;
   const db = openStorage(dir, connection => requireAdmin(connection, admin));
   try {
-    if (action === "create" && positionals.length === 1 && values.role && values.name) {
+    const actor = authenticate(db,admin);
+    const record = (a:AuditEntry) => recordAudit(db,a);
+    const create = action === "create" && positionals.length === 1 && values.role && values.name;
+    const update = action === "update" && positionals.length === 2 && id && /^\d+$/.test(id) &&
+      Number.isSafeInteger(Number(id)) && Number(id)>0 && values.grants !== undefined &&
+      values.role === undefined && values.name === undefined;
+    if (create || update) {
       let grants: unknown;
       try { grants = JSON.parse(values.grants ?? "[]"); }
       catch { throw new Error("--grants must be a JSON array"); }
-      return createToken(db, admin, { role: values.role, name: values.name, grants });
+      if (!Array.isArray(grants)) throw new Error("--grants must be a JSON array");
+      if (update) return tokenMutation(actor,"local","token_update",record,()=>updateToken(db,admin,Number(id),{grants}));
+      const data = {role:values.role,name:values.name,grants};
+      return tokenMutation(actor,"local","token_create",record,()=>createToken(db,admin,data),data);
     }
     if (values.grants === undefined && values.role === undefined && values.name === undefined) {
       if (action === "list" && positionals.length === 1) return listTokens(db, admin);
       if (action === "revoke" && positionals.length === 2 && id && /^\d+$/.test(id)) {
-        return revokeToken(db, admin, Number(id));
+        return tokenMutation(actor,"local","token_revoke",record,()=>revokeToken(db,admin,Number(id)));
       }
     }
-    throw new Error("Usage: inf8n token create --name NAME --role ROLE [--grants JSON] | list | revoke ID --data-dir DIR");
+    throw new Error("Usage: inf8n token create --name NAME --role ROLE [--grants JSON] | list | update ID --grants JSON | revoke ID --data-dir DIR");
   } finally {
     db.close();
   }
@@ -65,7 +75,7 @@ async function main() {
   const dir = values["data-dir"];
   const [command] = positionals;
   if (!dir || positionals.length !== 1 || (command !== "init" && command !== "serve")) {
-    throw new Error("Usage: inf8n start | run SESSION_ID CODE | push WS LOCAL PATH | pull WS PATH LOCAL | token create|list|revoke | init|serve --data-dir DIR [--port PORT] [--host 127.0.0.1|0.0.0.0]");
+    throw new Error("Usage: inf8n start | run SESSION_ID CODE | push WS LOCAL PATH | pull WS PATH LOCAL | token create|list|update|revoke | init|serve --data-dir DIR [--port PORT] [--host 127.0.0.1|0.0.0.0]");
   }
   if (command === "init") {
     if (values.host !== undefined) throw new Error("--host is only valid for serve");
@@ -84,7 +94,7 @@ async function main() {
   try {
     db = openStorage(dir);
     server = createApi(db, dir);
-    server.once("close", releaseLock);
+    void server.closed.then(releaseLock);
     server.listen(Number(port), host);
     await once(server, "listening");
     const address = server.address();
@@ -94,10 +104,13 @@ async function main() {
     process.once("SIGTERM", stop);
     console.log(JSON.stringify({ url: `http://127.0.0.1:${address.port}` }));
   } catch (error) {
-    try {
-      if (server) await new Promise<void>(resolve => server!.close(() => resolve()));
-      else db?.close();
-    } finally { releaseLock(); }
+    if (server) {
+      server.close();
+      await server.closed;
+    } else {
+      db?.close();
+      releaseLock();
+    }
     throw error;
   }
 }

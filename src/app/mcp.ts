@@ -36,7 +36,7 @@ function accepts(header: string, media: string) {
   });
 }
 
-export async function mcp(req: IncomingMessage, res: ServerResponse, call: Call) {
+export async function mcp(req: IncomingMessage, res: ServerResponse, call: Call, invalid: (method:string)=>void) {
   const origin = req.headers.origin;
   const allowed = process.env.INF8N_ORIGIN ?? "http://127.0.0.1:" + req.socket.localPort;
   if (origin !== undefined && (origin !== allowed || origin === "null")) throw new ApiError(403, "FORBIDDEN");
@@ -81,6 +81,7 @@ export async function mcp(req: IncomingMessage, res: ServerResponse, call: Call)
     const fields = Object.keys(tool.inputSchema.properties);
     if (!record(args) || Object.keys(args).some(k => !fields.includes(k)) ||
         tool.inputSchema.required.some(k => typeof args[k] !== "string")) {
+      invalid(tool.name);
       return error(-32602, "Invalid tool arguments");
     }
     const content = (value: unknown) => [{ type:"text", text:JSON.stringify(value) }];

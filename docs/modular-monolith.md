@@ -2,7 +2,7 @@
 
 Структура после [#21](https://github.com/kie-kei/inf8n/issues/21) по [ADR 0001](adr/0001-modular-monolith.md). [Исходное поведение и сценарий сравнения](modular-monolith-baseline.md) зафиксированы на `3ed61fb`.
 
-## Расположение 56 исходных файлов
+## Расположение 58 исходных файлов
 
 Пути относительно `src/`, расширение `.ts` опущено. Каждый исходный файл указан один раз. В последнем столбце — разрешённые прямые зависимости внутри проекта, кроме собственной группы. Обозначение «база» означает `infrastructure` и `shared`.
 
@@ -16,7 +16,7 @@
 | modules/search/ | index, search, glob, grep | workspace, access, база |
 | modules/publications/ | index, publications | workspace, access, база |
 | modules/code-mode/ | index, sessions, execution, runner, sdk-worker, manual, protocol | workspace, access, search, publications, база |
-| infrastructure/ | storage, cas, indexing, revision-summary, backup, lock, idempotency | shared |
+| infrastructure/ | storage, cas, indexing, revision-summary, backup, lock, idempotency, audit, audit-worker | shared |
 | shared/ | validation, pages, limits | — |
 
 Внутри web серверный `ui.ts` отдаёт готовый файл, в браузерную сборку не входит. В app остаются HTTP-представления и их обработчики: `render.ts` обслуживает также приватный просмотр, а `rest-search.ts` запускает обработчик при импорте вне главного потока. Их нельзя загружать через интерфейсы предметных модулей в SDK worker.
@@ -25,7 +25,7 @@
 
 Пять `index.ts` явно перечисляют именованные экспорты для внешних потребителей:
 
-- **Access** — authenticate, authorize, requireAdmin, adminWrite, workspaceRows, listWorkspaces, createWorkspace, deleteWorkspace, createToken, listTokens, revokeToken, listRules, replaceRules, checkPathPolicy.
+- **Access** — authenticate, authorize, requireAdmin, adminWrite, workspaceRows, listWorkspaces, createWorkspace, deleteWorkspace, createToken, updateToken, listTokens, revokeToken, listRules, replaceRules, checkPathPolicy.
 - **Workspace** — readFile, changeFile, tree, versionAuthor, history, revisionDetails, isRevision, readAt, rollback, headRevision, status, diff, commit, rebase, unstage, navigate, key, charge, editFile, editStaged, visibleFile, fileLines, needsOverlay, resetOverlay; типы Entry и Snapshot. Не публиковать внутренние шаги записи ревизии.
 - **Search** — search, scan. Учитывает видимость и несохранённые изменения через Workspace.
 - **Publications** — publish, publications, publication, revokePublication.
@@ -37,7 +37,7 @@
 
 - **Запись и поиск.** Workspace по-прежнему вызывает updateIndex внутри applyRevision, а storage — createIndex при подготовке базы. Реализация обслуживания индекса находится в infrastructure, запросы — в Search. Не вводить асинхронных событий. Общий SQL-фрагмент summarizeRevisions находится в `infrastructure/revision-summary.ts`: его используют и storage, и revisions. Не менять SQL, условия, порядок вызовов или транзакции.
 - **Лимиты и протокол.** Объявления sourceLimit, outputLimit и rpcLimit находятся в `shared/limits.ts`. Потребители импортируют их оттуда. Формат сообщений, timeoutMs и прочие детали протокола остаются внутри Code Mode. Не дублировать константы.
-- **Запуск.** Точка входа — `src/cli.ts`. esbuild собирает `src/web/browser.ts` в `dist/browser.js`, который читает `src/web/ui.ts`. Файлы runner и sdk-worker лежат рядом с execution; render и rest-search запускают собственный файл через import.meta.url. Проверить реальные процессы, а не только разрешение импортов.
+- **Запуск.** Точка входа — `src/cli.ts`. esbuild собирает `src/web/browser.ts` в `dist/browser.js`, который читает `src/web/ui.ts`. `audit-worker` — отдельная точка входа для записи и очистки журнала, её запускает только `auditService`. Файлы runner и sdk-worker лежат рядом с execution; render и rest-search запускают собственный файл через import.meta.url. Проверить реальные процессы, а не только разрешение импортов.
 
 ## Проверка изменений
 

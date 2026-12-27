@@ -25,7 +25,8 @@ export function adminWrite<T>(db: DatabaseSync, token: string, fn: () => T) {
 
 function workspaceAccess(db: DatabaseSync, token: string | number, workspace: string) {
   const grant = db.prepare(`
-    SELECT t.id AS tokenId, w.id AS workspaceId, t.role, g.access, g.can_publish
+    SELECT t.id AS tokenId, w.id AS workspaceId, t.role, g.access,
+      EXISTS(SELECT 1 FROM token_capabilities WHERE token_id=t.id AND workspace_id=w.id AND capability='publish') AS can_publish
     FROM active_tokens t
     LEFT JOIN workspaces w ON w.name = ?
     LEFT JOIN workspace_grants g ON g.workspace_id = w.id AND g.token_id = t.id
@@ -59,12 +60,14 @@ export function* workspaceRows(db: DatabaseSync, user: ReturnType<typeof authent
         ORDER BY name LIMIT ? OFFSET ?
       `).iterate(limit, offset)
     : db.prepare(`
-        SELECT w.name, g.access, g.can_publish
+        SELECT w.name, g.access, (g.access='rw' AND EXISTS(
+          SELECT 1 FROM token_capabilities WHERE token_id=g.token_id AND workspace_id=w.id AND capability='publish'
+        )) AS can_publish
         FROM workspace_grants g JOIN workspaces w ON w.id = g.workspace_id
         WHERE g.token_id = ? ORDER BY w.name LIMIT ? OFFSET ?
       `).iterate(user.id, limit, offset);
   for (const row of rows) {
-    yield { name: String(row.name), access: String(row.access), publish: row.can_publish === 1 };
+    yield { name: String(row.name), access: String(row.access), publish: user.role !== "reader" && row.can_publish === 1 };
   }
 }
 
@@ -92,6 +95,7 @@ export function deleteWorkspace(db: DatabaseSync, token: string, name: string | 
     if (db.prepare("SELECT 1 FROM current_files WHERE workspace_id = ? LIMIT 1").get(workspaceId)) {
       throw new ApiError(409, "WORKSPACE_NOT_EMPTY");
     }
+    db.prepare("DELETE FROM token_capabilities WHERE workspace_id = ?").run(workspaceId);
     db.prepare("DELETE FROM workspace_grants WHERE workspace_id = ?").run(workspaceId);
     db.prepare("DELETE FROM path_rules WHERE workspace_id = ?").run(workspaceId);
     db.prepare("UPDATE publications SET revoked_at = datetime('now') WHERE workspace_id = ? AND revoked_at IS NULL")

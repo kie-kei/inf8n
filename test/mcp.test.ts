@@ -42,7 +42,7 @@ test("MCP negotiates JSON, validates origin, bearer and version, accepts notific
 });
 
 test("official MCP client discovers exactly two tools and commits and reads through shared sessions", async t => {
-  const {url,agent,admin,start} = await sdkServer(t);
+  const {url,agent,admin,start,api} = await sdkServer(t);
   const connect = async (token: string) => {
     const client = new Client({name:"inf8n-test",version:"1"});
     t.after(() => client.close());
@@ -80,6 +80,12 @@ test("official MCP client discovers exactly two tools and commits and reads thro
   }
   const saved = await run(first.session_id,'sdk.write("default","a.md","shared");return sdk.commit("MCP")');
   assert.equal(saved.result.rev,1);
+  const {events} = await (await api("audit?sessionId="+first.session_id)).json();
+  assert.equal(events[0].committedRev,1);
+  assert.equal(events[1].errorName,"RangeError");
+  assert.equal(events.at(-1).event,"start");
+  assert.ok(events.every((e:{transport:string})=>e.transport==="mcp"));
+  assert.doesNotMatch(JSON.stringify(events),/hidden|"review"|oops/);
   const next = await call("inf8n_start",{});
   assert.equal(next.base_rev,1);
   assert.equal((await run(next.session_id,'return sdk.read("default","a.md")')).result,"shared");
